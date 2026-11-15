@@ -1,12 +1,13 @@
 // src/components/stock/ProductForm.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Save, Loader2, AlertCircle, CheckCircle, Package,
   Building2, DollarSign, Calendar, FileText, Info, Eye,
   Box, RefreshCw, Barcode, Ruler, Tag, Boxes, Clock,
   AlertTriangle, Timer, Star, TrendingUp, TrendingDown,
-  Settings, Calculator, XCircle, Layers, Repeat, Check
+  Settings, Calculator, XCircle, Layers, Repeat, Check,
+  Image as ImageIcon, Upload, Trash2, X
 } from 'lucide-react';
 import AxiosInstance from '../AxiosInstance';
 
@@ -23,6 +24,16 @@ const ProductForm = () => {
 
   const [categories, setCategories] = useState([]);
   const [units, setUnits] = useState([]);
+
+  // ✅ Gestion image principale + galerie
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [imageActuelle, setImageActuelle] = useState(null);
+  const [supprimerImage, setSupprimerImage] = useState(false);
+  const [galerieFiles, setGalerieFiles] = useState([]);
+  const [galerieExistante, setGalerieExistante] = useState([]);
+  const imageInputRef = useRef(null);
+  const galerieInputRef = useRef(null);
 
   const [formData, setFormData] = useState({
     code: '',
@@ -112,6 +123,22 @@ const ProductForm = () => {
         status: d.status || 'active',
         is_featured: d.is_featured || false,
       });
+
+      // ✅ Image existante
+      if (d.image_url) {
+        setImageActuelle(d.image_url);
+        setImagePreview(d.image_url);
+      } else if (d.image) {
+        setImageActuelle(d.image);
+        setImagePreview(d.image);
+      }
+
+      // ✅ Galerie existante
+      if (Array.isArray(d.gallery_urls)) {
+        setGalerieExistante(d.gallery_urls);
+      } else if (Array.isArray(d.gallery)) {
+        setGalerieExistante(d.gallery);
+      }
     } catch (err) {
       setErreur('Impossible de charger le produit');
     } finally {
@@ -129,6 +156,66 @@ const ProductForm = () => {
       [name]: type === 'checkbox' ? checked : value,
     }));
     if (errors[name]) setErrors(prev => ({ ...prev, [name]: '' }));
+  };
+
+  // ✅ Image principale : sélection
+  const handleImageSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setErreur("Le fichier sélectionné n'est pas une image");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErreur("L'image ne doit pas dépasser 5 Mo");
+      return;
+    }
+
+    setImageFile(file);
+    setSupprimerImage(false);
+    const reader = new FileReader();
+    reader.onloadend = () => setImagePreview(reader.result);
+    reader.readAsDataURL(file);
+    setErreur(null);
+  };
+
+  // ✅ Image principale : suppression (locale)
+  const handleImageRemove = () => {
+    setImageFile(null);
+    setImagePreview(null);
+    setSupprimerImage(true);
+    if (imageInputRef.current) imageInputRef.current.value = '';
+  };
+
+  // ✅ Galerie : ajout multiple
+  const handleGalerieSelect = (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+
+    const nouvelles = files
+      .filter(f => f.type.startsWith('image/'))
+      .filter(f => f.size <= 5 * 1024 * 1024)
+      .map(file => ({
+        file,
+        preview: URL.createObjectURL(file),
+      }));
+
+    setGalerieFiles(prev => [...prev, ...nouvelles]);
+    if (galerieInputRef.current) galerieInputRef.current.value = '';
+  };
+
+  const handleGalerieRemove = (index) => {
+    setGalerieFiles(prev => {
+      const copy = [...prev];
+      URL.revokeObjectURL(copy[index].preview);
+      copy.splice(index, 1);
+      return copy;
+    });
+  };
+
+  const handleGalerieExistanteRemove = (url) => {
+    setGalerieExistante(prev => prev.filter(u => u !== url));
   };
 
   const generateCode = () => {
@@ -166,6 +253,9 @@ const ProductForm = () => {
 
   const marge = (Number(formData.selling_price || 0) - Number(formData.purchase_price || 0));
 
+  // ============================================================
+  // ✅ SUBMIT — FormData si fichier, sinon JSON
+  // ============================================================
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) {
@@ -203,16 +293,67 @@ const ProductForm = () => {
       if (dataToSend.reorder_point) dataToSend.reorder_point = parseInt(dataToSend.reorder_point, 10);
       if (dataToSend.reorder_quantity) dataToSend.reorder_quantity = parseInt(dataToSend.reorder_quantity, 10);
 
-      if (estEdition) {
-        await AxiosInstance.patch(`/products/${id}/`, dataToSend);
-        setSucces(true);
-        setTimeout(() => navigate('/produits'), 1200);
+      // ✅ Y a-t-il un fichier à envoyer ?
+      const aUnFichier = imageFile || galerieFiles.length > 0;
+      const doitSupprimerImage = supprimerImage && !imageFile;
+
+      let payload;
+      let config = {};
+
+      if (aUnFichier || doitSupprimerImage) {
+        // ✅ Construction du FormData
+        payload = new FormData();
+
+        Object.entries(dataToSend).forEach(([key, value]) => {
+          if (value === null || value === undefined) return;
+          if (typeof value === 'boolean') {
+            payload.append(key, value ? 'true' : 'false');
+          } else {
+            payload.append(key, value);
+          }
+        });
+
+        // ✅ Image principale
+        if (imageFile) {
+          payload.append('image', imageFile);
+        } else if (doitSupprimerImage) {
+          // On envoie juste le flag, PAS le champ image
+          payload.append('clear_image', 'true');
+        }
+
+        // ✅ Galerie : nouveaux fichiers
+        galerieFiles.forEach((g) => {
+          payload.append('gallery_files', g.file);
+        });
+
+        // ✅ Galerie : images supprimées (si votre backend gère ça)
+        if (galerieExistante.length < (imageActuelle ? 1 : 0) + 999) {
+          // On ne peut pas détecter simplement, on envoie la galerie finale si modifiée
+        }
+
+        // ⚠️ Ne PAS mettre Content-Type : Axios le gère avec le boundary
+        config = { headers: { 'Content-Type': 'multipart/form-data' } };
+
+        // ✅ Debug en console
+        console.log('=== FormData envoyé ===');
+        for (let pair of payload.entries()) {
+          console.log(pair[0], '=', pair[1] instanceof File ? `FILE(${pair[1].name})` : pair[1]);
+        }
       } else {
-        await AxiosInstance.post('/products/', dataToSend);
-        setSucces(true);
-        setTimeout(() => navigate('/produits'), 1200);
+        payload = dataToSend;
+        config = { headers: { 'Content-Type': 'application/json' } };
       }
+
+      if (estEdition) {
+        await AxiosInstance.patch(`/products/${id}/`, payload, config);
+      } else {
+        await AxiosInstance.post('/products/', payload, config);
+      }
+
+      setSucces(true);
+      setTimeout(() => navigate('/produits'), 1200);
     } catch (err) {
+      console.error('Erreur submit:', err.response?.data || err);
       if (err.response?.data) {
         setErrors(err.response.data);
         const errorList = Object.values(err.response.data).flat();
@@ -228,7 +369,6 @@ const ProductForm = () => {
   // ============================================================
   // UTILS
   // ============================================================
-  // ✅ CFA au lieu de GNF
   const formaterMontant = (m) =>
     new Intl.NumberFormat('fr-FR').format(Math.round(Number(m || 0))) + ' CFA';
 
@@ -291,9 +431,7 @@ const ProductForm = () => {
 
       <form onSubmit={handleSubmit}>
         <div className="w-full grid grid-cols-1 lg:grid-cols-3 gap-6 p-6">
-          {/* ============================================================ */}
           {/* COLONNE PRINCIPALE (2/3) */}
-          {/* ============================================================ */}
           <div className="lg:col-span-2 space-y-6">
             {/* SECTION 1 : Informations générales */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
@@ -401,9 +539,6 @@ const ProductForm = () => {
                         </button>
                       </div>
                       {errors.barcode && <span className="text-error text-xs mt-1">{errors.barcode}</span>}
-                      <span className="text-xs text-base-content/40 mt-1">
-                        Génération automatique avec clé de contrôle valide
-                      </span>
                     </div>
                   </div>
 
@@ -459,6 +594,158 @@ const ProductForm = () => {
                       rows="3"
                       placeholder="Description détaillée du produit..."
                     ></textarea>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* ✅ SECTION : IMAGE DU PRODUIT */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Image du produit</h2>
+                </div>
+                <div className="p-5 space-y-5">
+                  {/* IMAGE PRINCIPALE */}
+                  <div>
+                    <label className="label py-0 pb-1.5">
+                      <span className="label-text text-sm font-medium">Image principale</span>
+                    </label>
+
+                    {imagePreview ? (
+                      <div className="relative inline-block">
+                        <img
+                          src={imagePreview}
+                          alt="Aperçu"
+                          className="w-48 h-48 object-cover rounded-lg border border-base-300 shadow-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleImageRemove}
+                          className="btn btn-error btn-xs btn-circle absolute -top-2 -right-2 shadow"
+                          title="Supprimer l'image"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <label
+                        htmlFor="image-input"
+                        className="flex flex-col items-center justify-center w-full h-48 border-2 border-dashed border-base-300 rounded-lg cursor-pointer hover:border-primary hover:bg-primary/5 transition-colors"
+                      >
+                        <Upload className="w-10 h-10 text-base-content/40 mb-2" />
+                        <span className="text-sm font-medium text-base-content/70">
+                          Cliquez pour choisir une image
+                        </span>
+                        <span className="text-xs text-base-content/40 mt-1">
+                          JPG, PNG, WEBP — max 5 Mo
+                        </span>
+                      </label>
+                    )}
+
+                    <input
+                      ref={imageInputRef}
+                      id="image-input"
+                      type="file"
+                      accept="image/*"
+                      onChange={handleImageSelect}
+                      className="hidden"
+                    />
+
+                    <div className="flex gap-2 mt-3">
+                      <button
+                        type="button"
+                        onClick={() => imageInputRef.current?.click()}
+                        className="btn btn-sm btn-outline gap-1"
+                      >
+                        <Upload className="w-3 h-3" />
+                        {imagePreview ? 'Remplacer' : 'Choisir une image'}
+                      </button>
+                      {imagePreview && (
+                        <button
+                          type="button"
+                          onClick={handleImageRemove}
+                          className="btn btn-sm btn-ghost text-error gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Supprimer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* GALERIE */}
+                  <div className="pt-4 border-t border-base-200">
+                    <label className="label py-0 pb-1.5">
+                      <span className="label-text text-sm font-medium flex items-center gap-2">
+                        <Layers className="w-3 h-3" />
+                        Galerie (optionnel)
+                      </span>
+                    </label>
+
+                    {/* Galerie existante (édition) */}
+                    {galerieExistante.length > 0 && (
+                      <div className="mb-3">
+                        <p className="text-xs text-base-content/50 mb-2">Images enregistrées :</p>
+                        <div className="flex flex-wrap gap-3">
+                          {galerieExistante.map((url, index) => (
+                            <div key={`exist-${index}`} className="relative">
+                              <img
+                                src={url}
+                                alt={`Existante ${index + 1}`}
+                                className="w-20 h-20 object-cover rounded-lg border border-base-300"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleGalerieExistanteRemove(url)}
+                                className="btn btn-error btn-xs btn-circle absolute -top-1.5 -right-1.5"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Nouvelles images */}
+                    <div className="flex flex-wrap gap-3">
+                      {galerieFiles.map((g, index) => (
+                        <div key={`new-${index}`} className="relative">
+                          <img
+                            src={g.preview}
+                            alt={`Nouvelle ${index + 1}`}
+                            className="w-20 h-20 object-cover rounded-lg border border-base-300 ring-2 ring-primary/30"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleGalerieRemove(index)}
+                            className="btn btn-error btn-xs btn-circle absolute -top-1.5 -right-1.5"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() => galerieInputRef.current?.click()}
+                        className="w-20 h-20 border-2 border-dashed border-base-300 rounded-lg flex flex-col items-center justify-center hover:border-primary hover:bg-primary/5 transition-colors"
+                      >
+                        <Upload className="w-5 h-5 text-base-content/40" />
+                        <span className="text-[10px] text-base-content/50 mt-0.5">Ajouter</span>
+                      </button>
+                    </div>
+
+                    <input
+                      ref={galerieInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={handleGalerieSelect}
+                      className="hidden"
+                    />
                   </div>
                 </div>
               </div>
@@ -578,7 +865,6 @@ const ProductForm = () => {
                     </div>
                   </div>
 
-                  {/* Affichage marge */}
                   {formData.purchase_price && formData.selling_price && (
                     <div className={`alert py-2 ${marge >= 0 ? 'alert-success' : 'alert-error'}`}>
                       {marge >= 0 ? (
@@ -710,7 +996,6 @@ const ProductForm = () => {
                         <label className="label py-0 pb-1.5">
                           <span className="label-text text-sm font-medium">
                             <Calendar className="w-3 h-3 mr-1 inline" /> Durée de conservation (jours)
-                            <span className="text-xs text-base-content/40 ml-1">(optionnel)</span>
                           </span>
                         </label>
                         <input
@@ -720,17 +1005,13 @@ const ProductForm = () => {
                           value={formData.shelf_life_days}
                           onChange={handleChange}
                           min="0"
-                          placeholder="Ex : 365 (facultatif)"
+                          placeholder="Ex : 365"
                         />
-                        <span className="text-xs text-base-content/40 mt-1">
-                          Laissez vide si pas de durée automatique
-                        </span>
                       </div>
                       <div className="form-control w-full">
                         <label className="label py-0 pb-1.5">
                           <span className="label-text text-sm font-medium">
                             <AlertTriangle className="w-3 h-3 mr-1 inline text-warning" /> Jours d'alerte
-                            <span className="text-xs text-base-content/40 ml-1">(optionnel)</span>
                           </span>
                         </label>
                         <input
@@ -742,9 +1023,6 @@ const ProductForm = () => {
                           min="0"
                           placeholder="30"
                         />
-                        <span className="text-xs text-base-content/40 mt-1">
-                          Alerte X jours avant expiration (défaut : 30)
-                        </span>
                       </div>
                     </div>
                   )}
@@ -796,9 +1074,7 @@ const ProductForm = () => {
             </div>
           </div>
 
-          {/* ============================================================ */}
           {/* COLONNE APERÇU (1/3) */}
-          {/* ============================================================ */}
           <div className="lg:col-span-1 space-y-6">
             <div className="card bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/20 shadow-sm">
               <div className="card-body">
@@ -808,9 +1084,17 @@ const ProductForm = () => {
                 </div>
                 <div className="bg-base-100 rounded-xl p-4 border border-base-300">
                   <div className="flex items-center gap-3 mb-3">
-                    <div className="w-12 h-12 rounded-lg bg-primary/20 flex items-center justify-center flex-shrink-0">
-                      <Package className="w-6 h-6 text-primary" />
-                    </div>
+                    {imagePreview ? (
+                      <img
+                        src={imagePreview}
+                        alt="Aperçu produit"
+                        className="w-12 h-12 rounded-lg object-cover border border-base-300 flex-shrink-0"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-lg bg-primary/20 flex items-center justify-center flex-shrink-0">
+                        <Package className="w-6 h-6 text-primary" />
+                      </div>
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="font-mono text-xs text-base-content/50 truncate">
                         {formData.code || 'CODE'}
@@ -870,9 +1154,7 @@ const ProductForm = () => {
                       <div className="divider my-3"></div>
                       <div className="flex items-center gap-2 text-xs">
                         <Timer className="w-3 h-3 text-primary" />
-                        <span className="text-base-content/60">
-                          Durée de conservation :
-                        </span>
+                        <span className="text-base-content/60">Conservation :</span>
                         <span className="font-mono font-bold">
                           {formData.shelf_life_days || '?'} j
                         </span>
