@@ -1,4 +1,5 @@
 // src/components/Navbar.jsx - ZonACha ERP - Navbar
+// ✅ MISE À JOUR : support variantes - COULEURS INCHANGÉES
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -37,6 +38,7 @@ const ROLE_CONFIG = {
 const Navbar = ({ content, mode, toggleColorMode }) => {
   const location = useLocation();
   const path = location.pathname || '/';
+  const fullUrl = location.pathname + (location.search || '');
   const navigate = useNavigate();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -81,12 +83,16 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
   const [clientsEnAttente, setClientsEnAttente] = useState(0);
   const [clientsAvecStock, setClientsAvecStock] = useState(0);
 
-  // 🆕 Compteurs livraisons
+  // Compteurs livraisons
   const [deliveriesPending, setDeliveriesPending] = useState(0);
   const [deliveriesPendingFromClients, setDeliveriesPendingFromClients] = useState(0);
   const [deliveriesInTransit, setDeliveriesInTransit] = useState(0);
-  const [myDeliveriesPending, setMyDeliveriesPending] = useState(0);          // Client
-  const [myDeliveriesInTransit, setMyDeliveriesInTransit] = useState(0);      // Client
+  const [myDeliveriesPending, setMyDeliveriesPending] = useState(0);
+  const [myDeliveriesInTransit, setMyDeliveriesInTransit] = useState(0);
+
+  // ✅ NOUVEAU : compteurs variantes (sans couleur spécifique)
+  const [productsWithVariants, setProductsWithVariants] = useState(0);
+  const [variantStockAlerts, setVariantStockAlerts] = useState(0);
 
   // ============================================================
   // RÉCUPÉRATION UTILISATEUR
@@ -192,6 +198,36 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
           setDeliveriesPending(stats.pending || 0);
           setDeliveriesInTransit(stats.in_transit || 0);
           setDeliveriesPendingFromClients(stats.pending_from_clients || 0);
+
+          // ✅ NOUVEAU : produits avec variantes
+          const variantsRes = await axiosInstance.get('/products/', {
+            params: { has_variants: true, page_size: 1 }
+          }).catch(() => ({ data: { count: 0 } }));
+          setProductsWithVariants(variantsRes.data?.count || 0);
+
+          // ✅ NOUVEAU : alertes variantes (stock faible)
+          try {
+            const variantAlertsRes = await axiosInstance.get('/products/low_stock_list/')
+              .catch(() => ({ data: [] }));
+            const alertsArray = Array.isArray(variantAlertsRes.data)
+              ? variantAlertsRes.data
+              : (variantAlertsRes.data?.results || []);
+            const variantsAlertsCount = alertsArray.filter(
+              p => p?.product?.has_variants === true
+            ).length;
+            setVariantStockAlerts(variantsAlertsCount);
+          } catch { /* ignore */ }
+
+          // Stocks faibles (général)
+          try {
+            const lowStockRes = await axiosInstance.get('/dashboard-stats/low_stock/')
+              .catch(() => ({ data: [] }));
+            const arr = Array.isArray(lowStockRes.data)
+              ? lowStockRes.data
+              : (lowStockRes.data?.results || []);
+            setStocksFaibles(arr.length);
+          } catch { /* ignore */ }
+
         } catch (e) {
           console.error('Erreur compteurs admin:', e);
         }
@@ -230,7 +266,17 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
   const sigleEtablissement = !loadingEtab && etablissement?.sigle ? etablissement.sigle : 'Zone Achat ERP';
 
   // ============================================================
-  // ⚠️ SI LE CLIENT N'EST PAS APPROUVÉ → écran dédié
+  // ✅ NOUVEAU : matching actif (avec query strings)
+  // ============================================================
+  const isItemActive = (itemPath) => {
+    if (!itemPath) return false;
+    if (fullUrl === itemPath) return true;
+    if (!itemPath.includes('?') && path === itemPath) return true;
+    return false;
+  };
+
+  // ============================================================
+  // ⚠️ CLIENT NON APPROUVÉ
   // ============================================================
   if (isClient && !isApproved) {
     return (
@@ -270,103 +316,33 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
   const menuSections = [];
 
   // ============================================================
-  // 🌟 SI CLIENT APPROUVÉ → MENU CLIENT UNIQUEMENT
+  // 🌟 CLIENT APPROUVÉ
   // ============================================================
   if (isClient && isApproved) {
     menuSections.push({
       name: 'MON ESPACE CLIENT',
       icon: LayoutDashboard,
       items: [
-        {
-          id: 'client-dashboard',
-          text: 'Tableau de Bord',
-          icon: LayoutDashboard,
-          path: '/client/dashboard',
-          permission: true
-        },
+        { id: 'client-dashboard', text: 'Tableau de Bord', icon: LayoutDashboard, path: '/client/dashboard', permission: true },
         { id: 'separator-client-1', separator: true, permission: true },
-        {
-          id: 'client-orders',
-          text: 'Mes Achats',
-          icon: ShoppingBasket,
-          path: '/client/orders',
-          permission: true
-        },
-        {
-          id: 'client-invoices',
-          text: 'Mes Factures',
-          icon: Receipt,
-          path: '/client/invoices',
-          permission: true
-        },
-        {
-          id: 'client-payments',
-          text: 'Mes Paiements',
-          icon: CreditCard,
-          path: '/client/payments',
-          permission: true
-        },
+        { id: 'client-orders', text: 'Mes Achats', icon: ShoppingBasket, path: '/client/orders', permission: true },
+        { id: 'client-invoices', text: 'Mes Factures', icon: Receipt, path: '/client/invoices', permission: true },
+        { id: 'client-payments', text: 'Mes Paiements', icon: CreditCard, path: '/client/payments', permission: true },
         { id: 'separator-client-2', separator: true, permission: true },
-        {
-          id: 'client-wallet',
-          text: 'Mon Porte-monnaie',
-          icon: Wallet,
-          path: '/client/wallet',
-          permission: true
-        },
-        {
-          id: 'client-stock',
-          text: 'Mon Stock Produits',
-          icon: Package,
-          path: '/client/stock',
-          permission: true
-        },
-        {
-          id: 'client-stock-movements',
-          text: 'Historique Mouvements',
-          icon: History,
-          path: '/client/stock/movements',
-          permission: true
-        },
+        { id: 'client-wallet', text: 'Mon Porte-monnaie', icon: Wallet, path: '/client/wallet', permission: true },
+        { id: 'client-stock', text: 'Mon Stock Produits', icon: Package, path: '/client/stock', permission: true },
+        { id: 'client-stock-movements', text: 'Historique Mouvements', icon: History, path: '/client/stock/movements', permission: true },
         { id: 'separator-client-3', separator: true, permission: true },
-        // 🆕 LIVRAISONS CLIENT
-        {
-          id: 'client-deliveries',
-          text: 'Mes Livraisons',
-          icon: Truck,
-          path: '/client/deliveries',
-          permission: true,
-          badge: (myDeliveriesPending + myDeliveriesInTransit) > 0
-            ? (myDeliveriesPending + myDeliveriesInTransit)
-            : 0
-        },
-        {
-          id: 'client-delivery-new',
-          text: 'Nouvelle Demande',
-          icon: PlusCircle,
-          path: '/client/deliveries/nouvelle',
-          permission: true
-        },
+        { id: 'client-deliveries', text: 'Mes Livraisons', icon: Truck, path: '/client/deliveries', permission: true, badge: (myDeliveriesPending + myDeliveriesInTransit) > 0 ? (myDeliveriesPending + myDeliveriesInTransit) : 0 },
+        { id: 'client-delivery-new', text: 'Nouvelle Demande', icon: PlusCircle, path: '/client/deliveries/nouvelle', permission: true },
         { id: 'separator-client-4', separator: true, permission: true },
-        {
-          id: 'client-profile',
-          text: 'Mon Profil',
-          icon: UserCircle,
-          path: '/client/profile',
-          permission: true
-        },
-        {
-          id: 'client-support',
-          text: 'Support',
-          icon: HelpCircle,
-          path: '/client/support',
-          permission: true
-        }
+        { id: 'client-profile', text: 'Mon Profil', icon: UserCircle, path: '/client/profile', permission: true },
+        { id: 'client-support', text: 'Support', icon: HelpCircle, path: '/client/support', permission: true }
       ]
     });
   } else {
     // ============================================================
-    // 🧑‍💼 STAFF (ADMIN, GESTIONNAIRE, VENDEUR, ETC.)
+    // 🧑‍💼 STAFF
     // ============================================================
     menuSections.push(
       {
@@ -407,71 +383,17 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
           { id: 'wallet-pay', text: 'Paiement avec Porte-monnaie', icon: CreditCard, path: '/wallets/paiement', permission: isAdmin || isGestionnaire }
         ]
       },
-      // ============================================================
-      // SECTION STOCK CLIENTS (ADMIN)
-      // ============================================================
       {
         name: 'STOCK CLIENTS', icon: PackageSearch,
         items: [
-          {
-            id: 'client-stocks',
-            text: 'Stocks Clients',
-            icon: PackageSearch,
-            path: '/client-stocks',
-            permission: isAdmin || isGestionnaire,
-            badge: clientsAvecStock > 0 ? clientsAvecStock : 0
-          },
-          {
-            id: 'client-stock-deposit',
-            text: 'Dépôt Marchandises',
-            icon: PackagePlus,
-            path: '/client-stocks/depot',
-            permission: isAdmin || isGestionnaire
-          },
-          {
-            id: 'client-stock-withdraw',
-            text: 'Retrait Marchandises',
-            icon: PackageMinus,
-            path: '/client-stocks/retrait',
-            permission: isAdmin || isGestionnaire
-          },
-          {
-            id: 'client-stock-movements-admin',
-            text: 'Mouvements Stock Client',
-            icon: History,
-            path: '/client-stocks/mouvements',
-            permission: isAdmin || isGestionnaire
-          },
+          { id: 'client-stocks', text: 'Stocks Clients', icon: PackageSearch, path: '/client-stocks', permission: isAdmin || isGestionnaire, badge: clientsAvecStock > 0 ? clientsAvecStock : 0 },
+          { id: 'client-stock-deposit', text: 'Dépôt Marchandises', icon: PackagePlus, path: '/client-stocks/depot', permission: isAdmin || isGestionnaire },
+          { id: 'client-stock-withdraw', text: 'Retrait Marchandises', icon: PackageMinus, path: '/client-stocks/retrait', permission: isAdmin || isGestionnaire },
+          { id: 'client-stock-movements-admin', text: 'Mouvements Stock Client', icon: History, path: '/client-stocks/mouvements', permission: isAdmin || isGestionnaire },
           { id: 'separator-stock-clients', separator: true, permission: true },
-          // 🆕 LIVRAISONS CLIENTS
-          {
-            id: 'client-deliveries-list',
-            text: 'Livraisons Clients',
-            icon: Truck,
-            path: '/client-deliveries',
-            permission: isAdmin || isGestionnaire,
-            badge: (deliveriesPending + deliveriesInTransit) > 0
-              ? (deliveriesPending + deliveriesInTransit)
-              : 0
-          },
-          // 🆕 DEMANDES CLIENTS À VALIDER
-          {
-            id: 'client-deliveries-pending',
-            text: 'Demandes à valider',
-            icon: ThumbsUp,
-            path: '/client-deliveries?from_client=true&status=pending',
-            permission: isAdmin || isGestionnaire,
-            badge: deliveriesPendingFromClients > 0
-              ? deliveriesPendingFromClients
-              : 0
-          },
-          {
-            id: 'client-delivery-create',
-            text: 'Nouvelle Livraison',
-            icon: PlusCircle,
-            path: '/client-deliveries/nouveau',
-            permission: isAdmin || isGestionnaire
-          }
+          { id: 'client-deliveries-list', text: 'Livraisons Clients', icon: Truck, path: '/client-deliveries', permission: isAdmin || isGestionnaire, badge: (deliveriesPending + deliveriesInTransit) > 0 ? (deliveriesPending + deliveriesInTransit) : 0 },
+          { id: 'client-deliveries-pending', text: 'Demandes à valider', icon: ThumbsUp, path: '/client-deliveries?from_client=true&status=pending', permission: isAdmin || isGestionnaire, badge: deliveriesPendingFromClients > 0 ? deliveriesPendingFromClients : 0 },
+          { id: 'client-delivery-create', text: 'Nouvelle Livraison', icon: PlusCircle, path: '/client-deliveries/nouveau', permission: isAdmin || isGestionnaire }
         ]
       },
       {
@@ -479,7 +401,14 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
         items: [
           { id: 'categories', text: 'Catégories', icon: Tags, path: '/categories', permission: isAdmin || isGestionnaire },
           { id: 'unites-mesure', text: 'Unités de Mesure', icon: Ruler, path: '/unites-mesure', permission: isAdmin },
+          { id: 'separator-products-1', separator: true, permission: true },
+          // ✅ NOUVEAU : items variantes (mêmes couleurs que les autres)
           { id: 'produits', text: 'Produits', icon: Package, path: '/produits', permission: isAdmin || isGestionnaire || isMagasinier },
+          { id: 'nouveau-produit', text: 'Nouveau Produit', icon: PlusCircle, path: '/produits/nouveau', permission: isAdmin || isGestionnaire },
+          { id: 'nouveau-produit-variantes', text: 'Produit avec Variantes', icon: Sparkles, path: '/produits/nouveau?with_variants=true', permission: isAdmin || isGestionnaire },
+          { id: 'produits-variantes', text: 'Variantes & Options', icon: Layers, path: '/produits?has_variants=true', permission: isAdmin || isGestionnaire || isMagasinier, badge: productsWithVariants > 0 ? productsWithVariants : 0 },
+          { id: 'variants-stock-alerts', text: 'Alertes Variantes', icon: AlertTriangle, path: '/produits?has_variants=true&low_stock=true', permission: isAdmin || isGestionnaire, badge: variantStockAlerts > 0 ? variantStockAlerts : 0 },
+          { id: 'separator-products-2', separator: true, permission: true },
           { id: 'add-stock-manual', text: 'Ajout Manuel Stock', icon: PackagePlus, path: '/add-stock-manual', permission: isAdmin || isGestionnaire || isMagasinier },
           { id: 'stocks', text: 'Stocks', icon: Boxes, path: '/stocks', permission: isAdmin || isGestionnaire || isMagasinier, badge: stocksFaibles > 0 ? stocksFaibles : 0 },
           { id: 'entrepots', text: 'Entrepôts', icon: Warehouse, path: '/entrepots', permission: isAdmin || isGestionnaire },
@@ -611,20 +540,24 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
   const searchResults = searchQuery.length > 1
     ? visibleSections.flatMap(s =>
         s.items.filter(i =>
-          i.text?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          s.name.toLowerCase().includes(searchQuery.toLowerCase())
+          !i.separator && (
+            i.text?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            s.name.toLowerCase().includes(searchQuery.toLowerCase())
+          )
         ).map(i => ({ ...i, section: s.name }))
       )
     : [];
 
   // ============================================================
-  // RENDU ITEM MENU
+  // RENDU ITEM MENU (mêmes couleurs qu'avant, SANS badge "Nouveau")
   // ============================================================
-  const renderMenuItem = (item, sectionName, isActive) => {
+  const renderMenuItem = (item, sectionName, active) => {
     if (item.separator) return <div key={item.id} className="border-t border-orange-200/60 my-2 mx-1"></div>;
     const ItemIcon = item.icon;
-    const isNewItem = item.id?.startsWith('nouveau-') || item.id?.startsWith('nouvelle-');
-    const isAlertItem = item.id === 'client-deliveries-pending' || item.id === 'clients-approval';
+    // ❌ SUPPRESSION DU BADGE "NOUVEAU"
+    const isAlertItem = item.id === 'client-deliveries-pending'
+      || item.id === 'clients-approval'
+      || item.id === 'variants-stock-alerts';
 
     return (
       <Link
@@ -632,18 +565,16 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
         to={item.path}
         className={`
           flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-all duration-200
-          ${isActive
+          ${active
             ? 'bg-orange-500 text-white shadow-md'
             : 'text-slate-600 hover:bg-orange-50 hover:text-orange-600'}
-          ${isNewItem && !isActive ? 'border-l-2 border-orange-500 pl-3' : ''}
         `}
       >
-        {ItemIcon && <ItemIcon className={`w-4 h-4 ${isActive ? 'text-white' : ''}`} />}
+        {ItemIcon && <ItemIcon className={`w-4 h-4 ${active ? 'text-white' : ''}`} />}
         <span className="flex-1">{item.text}</span>
-        {isNewItem && !isActive && <span className="badge badge-warning badge-xs">Nouveau</span>}
         {item.badge > 0 && (
           <span className={`badge badge-xs ${
-            isActive
+            active
               ? 'badge-outline'
               : isAlertItem
                 ? 'badge-warning animate-pulse'
@@ -693,10 +624,13 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
                       className="flex items-center gap-3 px-4 py-3 rounded-lg hover:bg-orange-50 transition-colors"
                     >
                       <item.icon className="w-5 h-5 text-orange-500" />
-                      <div>
+                      <div className="flex-1">
                         <p className="text-sm font-medium text-slate-800">{item.text}</p>
                         <p className="text-xs text-slate-400">{item.section}</p>
                       </div>
+                      {item.badge > 0 && (
+                        <span className="badge badge-sm badge-error">{item.badge}</span>
+                      )}
                     </Link>
                   ))
                 ) : searchQuery.length > 1 ? (
@@ -800,6 +734,20 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
                 <span className="text-orange-700 text-xs font-semibold">{roleConfig.label}</span>
               </div>
 
+              {/* ✅ NOUVEAU : badge variantes (même style orange) */}
+              {(isAdmin || isGestionnaire || isMagasinier) && productsWithVariants > 0 && (
+                <Link
+                  to="/produits?has_variants=true"
+                  className="relative p-2 rounded-lg text-orange-600 hover:bg-orange-50 transition-colors"
+                  title={`${productsWithVariants} produit(s) avec variantes`}
+                >
+                  <Layers className="w-5 h-5" />
+                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-orange-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                    {productsWithVariants > 9 ? '9+' : productsWithVariants}
+                  </span>
+                </Link>
+              )}
+
               {/* Badge clients en attente */}
               {(isAdmin || isGestionnaire) && clientsEnAttente > 0 && (
                 <Link
@@ -814,7 +762,7 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
                 </Link>
               )}
 
-              {/* 🆕 Badge demandes client à valider */}
+              {/* Badge demandes client à valider */}
               {(isAdmin || isGestionnaire) && deliveriesPendingFromClients > 0 && (
                 <Link
                   to="/client-deliveries?from_client=true&status=pending"
@@ -828,7 +776,7 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
                 </Link>
               )}
 
-              {/* 🆕 Badge livraisons en transit */}
+              {/* Badge livraisons en transit */}
               {(isAdmin || isGestionnaire) && deliveriesInTransit > 0 && (
                 <Link
                   to="/client-deliveries?status=in_transit"
@@ -842,7 +790,7 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
                 </Link>
               )}
 
-              {/* 🆕 Badge livraisons client */}
+              {/* Badge livraisons client */}
               {isClient && isApproved && (myDeliveriesPending + myDeliveriesInTransit) > 0 && (
                 <Link
                   to="/client/deliveries"
@@ -1045,7 +993,7 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
 
                   {sidebarOpen && isOpen && (
                     <div className={`ml-6 mt-2 space-y-1 border-l-2 pl-4 ${isClient ? 'border-blue-200' : 'border-orange-200'}`}>
-                      {section.items.map(item => renderMenuItem(item, section.name, path === item.path))}
+                      {section.items.map(item => renderMenuItem(item, section.name, isItemActive(item.path)))}
                     </div>
                   )}
                 </div>
@@ -1058,7 +1006,7 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></div>
-                  <span className="text-xs text-slate-400">v2.1.0</span>
+                  <span className="text-xs text-slate-400">v2.2.0</span>
                 </div>
                 <span className={`badge badge-sm truncate max-w-[100px] ${isClient ? 'bg-blue-100 border-blue-200 text-blue-700' : 'bg-orange-100 border-orange-200 text-orange-700'}`}>
                   {loadingEtab ? 'ZonACha' : (etablissement?.sigle || 'ZonACha')}
@@ -1156,7 +1104,7 @@ const Navbar = ({ content, mode, toggleColorMode }) => {
 
                     {isOpen && (
                       <div className={`ml-6 mt-2 space-y-1 border-l-2 pl-4 ${isClient ? 'border-blue-200' : 'border-orange-200'}`}>
-                        {section.items.map(item => renderMenuItem(item, section.name, path === item.path))}
+                        {section.items.map(item => renderMenuItem(item, section.name, isItemActive(item.path)))}
                       </div>
                     )}
                   </div>

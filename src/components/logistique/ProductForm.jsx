@@ -1,21 +1,25 @@
 // src/components/stock/ProductForm.jsx
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Save, Loader2, AlertCircle, CheckCircle, Package,
   Building2, DollarSign, Calendar, FileText, Info, Eye,
   Box, RefreshCw, Barcode, Ruler, Tag, Boxes, Clock,
   AlertTriangle, Timer, Star, TrendingUp, TrendingDown,
   Settings, Calculator, XCircle, Layers, Repeat, Check,
-  Image as ImageIcon, Upload, Trash2, X
+  Image as ImageIcon, Upload, Trash2, X, Plus, Sparkles, Minus
 } from 'lucide-react';
 import AxiosInstance from '../AxiosInstance';
 
 const ProductForm = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const estEdition = Boolean(id);
+  // ✅ NOUVEAU : mode "avec variantes" détecté depuis l'URL
+  const withVariantsFromUrl = searchParams.get('with_variants') === 'true';
+
   const [chargement, setChargement] = useState(false);
   const [chargementInitial, setChargementInitial] = useState(true);
   const [erreur, setErreur] = useState(null);
@@ -34,6 +38,16 @@ const ProductForm = () => {
   const [galerieExistante, setGalerieExistante] = useState([]);
   const imageInputRef = useRef(null);
   const galerieInputRef = useRef(null);
+
+  // ============================================================
+  // ✅ NOUVEAU : ÉTAT VARIANTES
+  // ============================================================
+  const [hasVariants, setHasVariants] = useState(withVariantsFromUrl);
+  // options : [{ name: 'Taille', values: ['S','M','L'] }, ...]
+  const [options, setOptions] = useState([]);
+  // variantes : [{ sku, option_values: { 'Taille': 'S', 'Couleur': 'Rouge' }, purchase_price, selling_price, is_default }]
+  const [variants, setVariants] = useState([]);
+  const [variantsExistantes, setVariantsExistantes] = useState([]); // en édition
 
   const [formData, setFormData] = useState({
     code: '',
@@ -139,6 +153,23 @@ const ProductForm = () => {
       } else if (Array.isArray(d.gallery)) {
         setGalerieExistante(d.gallery);
       }
+
+      // ✅ NOUVEAU : charger les variantes existantes
+      setHasVariants(!!d.has_variants);
+      if (d.has_variants) {
+        // Options
+        if (Array.isArray(d.options)) {
+          setOptions(d.options.map(o => ({
+            id: o.id,
+            name: o.name,
+            values: Array.isArray(o.values) ? o.values.map(v => v.value) : []
+          })));
+        }
+        // Variantes
+        if (Array.isArray(d.variants)) {
+          setVariantsExistantes(d.variants);
+        }
+      }
     } catch (err) {
       setErreur('Impossible de charger le produit');
     } finally {
@@ -180,7 +211,6 @@ const ProductForm = () => {
     setErreur(null);
   };
 
-  // ✅ Image principale : suppression (locale)
   const handleImageRemove = () => {
     setImageFile(null);
     setImagePreview(null);
@@ -188,7 +218,6 @@ const ProductForm = () => {
     if (imageInputRef.current) imageInputRef.current.value = '';
   };
 
-  // ✅ Galerie : ajout multiple
   const handleGalerieSelect = (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -239,6 +268,113 @@ const ProductForm = () => {
   };
 
   // ============================================================
+  // ✅ HANDLERS VARIANTES
+  // ============================================================
+  const toggleHasVariants = (checked) => {
+    setHasVariants(checked);
+    if (checked && options.length === 0) {
+      // Créer une première option vide
+      setOptions([{ name: '', values: [] }]);
+    }
+    if (!checked) {
+      setOptions([]);
+      setVariants([]);
+    }
+  };
+
+  const addOption = () => {
+    setOptions(prev => [...prev, { name: '', values: [] }]);
+  };
+
+  const removeOption = (index) => {
+    setOptions(prev => prev.filter((_, i) => i !== index));
+    // Régénérer les variantes
+    setVariants([]);
+  };
+
+  const updateOptionName = (index, name) => {
+    setOptions(prev => {
+      const copy = [...prev];
+      copy[index] = { ...copy[index], name };
+      return copy;
+    });
+  };
+
+  const addOptionValue = (optIndex, value) => {
+    if (!value.trim()) return;
+    setOptions(prev => {
+      const copy = [...prev];
+      const current = copy[optIndex];
+      if (current.values.includes(value.trim())) return prev;
+      copy[optIndex] = { ...current, values: [...current.values, value.trim()] };
+      return copy;
+    });
+  };
+
+  const removeOptionValue = (optIndex, valIndex) => {
+    setOptions(prev => {
+      const copy = [...prev];
+      const current = copy[optIndex];
+      copy[optIndex] = {
+        ...current,
+        values: current.values.filter((_, i) => i !== valIndex)
+      };
+      return copy;
+    });
+  };
+
+  // ✅ Génère le produit cartésien des options → liste de variantes
+  const genererVariantes = () => {
+    const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
+    if (optionsValides.length === 0) {
+      setErreur('Veuillez définir au moins une option avec des valeurs.');
+      return;
+    }
+
+    // Produit cartésien
+    const combinaisons = optionsValides.reduce((acc, opt) => {
+      const next = [];
+      acc.forEach(combo => {
+        opt.values.forEach(val => {
+          next.push({ ...combo, [opt.name]: val });
+        });
+      });
+      return next;
+    }, [{}]);
+
+    // Construire les variantes avec SKU auto
+    const baseSku = (formData.code || 'PRD').toUpperCase();
+    const nouvellesVariantes = combinaisons.map((combo, idx) => {
+      const skuSuffix = Object.values(combo).join('-').toUpperCase().replace(/\s+/g, '');
+      const sku = `${baseSku}-${skuSuffix}`;
+      return {
+        sku,
+        option_values: combo,
+        purchase_price: formData.purchase_price || '',
+        selling_price: formData.selling_price || '',
+        wholesale_price: '',
+        promo_price: '',
+        is_default: idx === 0,
+        is_active: true,
+      };
+    });
+
+    setVariants(nouvellesVariantes);
+  };
+
+  const updateVariantField = (index, field, value) => {
+    setVariants(prev => {
+      const copy = [...prev];
+      copy[index] = { ...copy[index], [field]: value };
+      return copy;
+    });
+  };
+
+  const removeVariant = (index) => {
+    setVariants(prev => prev.filter((_, i) => i !== index));
+  };
+
+  // ============================================================
   // VALIDATION
   // ============================================================
   const validate = () => {
@@ -247,6 +383,23 @@ const ProductForm = () => {
     if (!formData.code.trim()) newErrors.code = 'Le code est requis';
     if (!formData.purchase_price) newErrors.purchase_price = "Le prix d'achat est requis";
     if (!formData.selling_price) newErrors.selling_price = 'Le prix de vente est requis';
+
+    // ✅ Validation variantes
+    if (hasVariants) {
+      const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
+      if (optionsValides.length === 0) {
+        newErrors.variants = 'Définissez au moins une option avec des valeurs.';
+      }
+      if (!estEdition && variants.length === 0) {
+        newErrors.variants = 'Générez au moins une variante.';
+      }
+      // SKU uniques
+      const skus = variants.map(v => v.sku);
+      if (new Set(skus).size !== skus.length) {
+        newErrors.variants = 'Les SKU doivent être uniques.';
+      }
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -254,7 +407,7 @@ const ProductForm = () => {
   const marge = (Number(formData.selling_price || 0) - Number(formData.purchase_price || 0));
 
   // ============================================================
-  // ✅ SUBMIT — FormData si fichier, sinon JSON
+  // ✅ SUBMIT
   // ============================================================
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -268,7 +421,77 @@ const ProductForm = () => {
     setSucces(false);
 
     try {
+      // ✅ CAS 1 : CRÉATION avec variantes → endpoint dédié
+      if (!estEdition && hasVariants) {
+        const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
+        const productPayload = {
+          code: formData.code,
+          barcode: formData.barcode || null,
+          name: formData.name,
+          description: formData.description || '',
+          category: formData.category || null,
+          unit: formData.unit || null,
+          type: formData.type,
+          purchase_price: formData.purchase_price,
+          selling_price: formData.selling_price,
+          wholesale_price: formData.wholesale_price || null,
+          promo_price: formData.promo_price || null,
+          tax_rate: parseFloat(formData.tax_rate || 0),
+          has_expiry: formData.has_expiry,
+          shelf_life_days: formData.has_expiry && formData.shelf_life_days
+            ? parseInt(formData.shelf_life_days, 10) : null,
+          alert_days: parseInt(formData.alert_days || 30, 10),
+          min_stock: parseInt(formData.min_stock || 0, 10),
+          max_stock: parseInt(formData.max_stock || 0, 10),
+          reorder_point: parseInt(formData.reorder_point || 0, 10),
+          reorder_quantity: parseInt(formData.reorder_quantity || 0, 10),
+          status: formData.status,
+          is_featured: formData.is_featured,
+          has_variants: true,
+        };
+
+        const payload = {
+          product: productPayload,
+          options: optionsValides.map(o => ({ name: o.name, values: o.values })),
+          variants: variants.map(v => ({
+            sku: v.sku,
+            barcode: v.barcode || null,
+            purchase_price: v.purchase_price || null,
+            selling_price: v.selling_price || null,
+            wholesale_price: v.wholesale_price || null,
+            promo_price: v.promo_price || null,
+            is_default: v.is_default,
+            option_values: Object.values(v.option_values),
+          })),
+        };
+
+        await AxiosInstance.post('/products/create-with-variants/', payload);
+
+        // ✅ Upload image si présente (sur le produit créé)
+        if (imageFile) {
+          try {
+            const res = await AxiosInstance.get(`/products/?search=${encodeURIComponent(formData.code)}&page_size=1`);
+            const created = (res.data.results || res.data)?.[0];
+            if (created?.id) {
+              const fd = new FormData();
+              fd.append('image', imageFile);
+              await AxiosInstance.patch(`/products/${created.id}/`, fd, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+              });
+            }
+          } catch (uploadErr) {
+            console.warn('Upload image post-création échoué :', uploadErr);
+          }
+        }
+
+        setSucces(true);
+        setTimeout(() => navigate('/produits'), 1200);
+        return;
+      }
+
+      // ✅ CAS 2 : CRÉATION ou ÉDITION simple (sans variantes)
       const dataToSend = { ...formData };
+      dataToSend.has_variants = hasVariants;
 
       if (!dataToSend.category) dataToSend.category = null;
       if (!dataToSend.unit) dataToSend.unit = null;
@@ -293,7 +516,6 @@ const ProductForm = () => {
       if (dataToSend.reorder_point) dataToSend.reorder_point = parseInt(dataToSend.reorder_point, 10);
       if (dataToSend.reorder_quantity) dataToSend.reorder_quantity = parseInt(dataToSend.reorder_quantity, 10);
 
-      // ✅ Y a-t-il un fichier à envoyer ?
       const aUnFichier = imageFile || galerieFiles.length > 0;
       const doitSupprimerImage = supprimerImage && !imageFile;
 
@@ -301,9 +523,7 @@ const ProductForm = () => {
       let config = {};
 
       if (aUnFichier || doitSupprimerImage) {
-        // ✅ Construction du FormData
         payload = new FormData();
-
         Object.entries(dataToSend).forEach(([key, value]) => {
           if (value === null || value === undefined) return;
           if (typeof value === 'boolean') {
@@ -312,42 +532,46 @@ const ProductForm = () => {
             payload.append(key, value);
           }
         });
-
-        // ✅ Image principale
         if (imageFile) {
           payload.append('image', imageFile);
         } else if (doitSupprimerImage) {
-          // On envoie juste le flag, PAS le champ image
           payload.append('clear_image', 'true');
         }
-
-        // ✅ Galerie : nouveaux fichiers
         galerieFiles.forEach((g) => {
           payload.append('gallery_files', g.file);
         });
-
-        // ✅ Galerie : images supprimées (si votre backend gère ça)
-        if (galerieExistante.length < (imageActuelle ? 1 : 0) + 999) {
-          // On ne peut pas détecter simplement, on envoie la galerie finale si modifiée
-        }
-
-        // ⚠️ Ne PAS mettre Content-Type : Axios le gère avec le boundary
         config = { headers: { 'Content-Type': 'multipart/form-data' } };
-
-        // ✅ Debug en console
-        console.log('=== FormData envoyé ===');
-        for (let pair of payload.entries()) {
-          console.log(pair[0], '=', pair[1] instanceof File ? `FILE(${pair[1].name})` : pair[1]);
-        }
       } else {
         payload = dataToSend;
         config = { headers: { 'Content-Type': 'application/json' } };
       }
 
+      let productId = id;
       if (estEdition) {
         await AxiosInstance.patch(`/products/${id}/`, payload, config);
       } else {
-        await AxiosInstance.post('/products/', payload, config);
+        const created = await AxiosInstance.post('/products/', payload, config);
+        productId = created.data?.id;
+      }
+
+      // ✅ ÉDITION : ajouter les nouvelles variantes une par une
+      if (estEdition && hasVariants && variants.length > 0 && productId) {
+        for (const v of variants) {
+          try {
+            await AxiosInstance.post(`/products/${productId}/add-variant/`, {
+              sku: v.sku,
+              barcode: v.barcode || null,
+              purchase_price: v.purchase_price || null,
+              selling_price: v.selling_price || null,
+              wholesale_price: v.wholesale_price || null,
+              promo_price: v.promo_price || null,
+              is_default: v.is_default,
+              option_value_ids: [], // le backend acceptera les valeurs texte libre
+            });
+          } catch (variantErr) {
+            console.warn(`Ajout variante ${v.sku} échoué :`, variantErr);
+          }
+        }
       }
 
       setSucces(true);
@@ -408,6 +632,11 @@ const ProductForm = () => {
             <h1 className="text-xl font-bold flex items-center gap-2 truncate">
               <Package className="w-5 h-5 text-primary" />
               {estEdition ? 'Modifier le produit' : 'Nouveau produit'}
+              {hasVariants && (
+                <span className="badge badge-primary badge-sm gap-1">
+                  <Layers className="w-3 h-3" /> Variantes
+                </span>
+              )}
             </h1>
           </div>
           <div className="badge badge-primary hidden sm:flex">
@@ -599,7 +828,250 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* ✅ SECTION : IMAGE DU PRODUIT */}
+            {/* ✅ NOUVELLE SECTION : VARIANTES */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-primary" />
+                    <h2 className="font-semibold text-sm">Variantes & Options</h2>
+                  </div>
+                  <label className="label cursor-pointer gap-2 py-0">
+                    <span className="label-text text-xs">Activer les variantes</span>
+                    <input
+                      type="checkbox"
+                      className="toggle toggle-primary toggle-sm"
+                      checked={hasVariants}
+                      onChange={(e) => toggleHasVariants(e.target.checked)}
+                      disabled={estEdition && variantsExistantes.length > 0}
+                    />
+                  </label>
+                </div>
+
+                {hasVariants && (
+                  <div className="p-5 space-y-5">
+                    {/* Options */}
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="font-semibold text-sm flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-primary" />
+                          Options (Taille, Couleur, etc.)
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={addOption}
+                          className="btn btn-xs btn-outline gap-1"
+                        >
+                          <Plus className="w-3 h-3" /> Option
+                        </button>
+                      </div>
+
+                      {options.length === 0 && (
+                        <p className="text-xs text-base-content/50 italic">
+                          Aucune option définie. Cliquez sur « Option » pour commencer.
+                        </p>
+                      )}
+
+                      <div className="space-y-3">
+                        {options.map((opt, optIndex) => (
+                          <div key={optIndex} className="border border-base-300 rounded-lg p-3 bg-base-200/20">
+                            <div className="flex items-center gap-2 mb-2">
+                              <input
+                                type="text"
+                                placeholder="Nom de l'option (ex: Taille)"
+                                value={opt.name}
+                                onChange={(e) => updateOptionName(optIndex, e.target.value)}
+                                className="input input-bordered input-sm flex-1"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => removeOption(optIndex)}
+                                className="btn btn-ghost btn-sm btn-circle text-error"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 mb-2">
+                              {opt.values.map((val, valIndex) => (
+                                <span
+                                  key={valIndex}
+                                  className="badge badge-primary gap-1"
+                                >
+                                  {val}
+                                  <button
+                                    type="button"
+                                    onClick={() => removeOptionValue(optIndex, valIndex)}
+                                    className="hover:text-error"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                            <OptionValueInput
+                              onAdd={(val) => addOptionValue(optIndex, val)}
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      {options.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={genererVariantes}
+                          className="btn btn-primary btn-sm gap-2 mt-4"
+                        >
+                          <Repeat className="w-4 h-4" />
+                          Générer les variantes ({options.filter(o => o.name && o.values.length > 0)
+                            .reduce((acc, o) => acc * o.values.length, 1) || 0})
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Tableau des variantes générées */}
+                    {(variants.length > 0 || variantsExistantes.length > 0) && (
+                      <div className="pt-4 border-t border-base-200">
+                        <h3 className="font-semibold text-sm mb-3 flex items-center gap-2">
+                          <Check className="w-4 h-4 text-success" />
+                          Variantes ({variants.length > 0 ? variants.length : variantsExistantes.length})
+                        </h3>
+
+                        {/* Variantes existantes (édition) — lecture seule */}
+                        {estEdition && variantsExistantes.length > 0 && (
+                          <div className="overflow-x-auto mb-3">
+                            <table className="table table-sm">
+                              <thead>
+                                <tr>
+                                  <th>SKU</th>
+                                  <th>Libellé</th>
+                                  <th>Prix vente</th>
+                                  <th>Stock</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {variantsExistantes.map(v => (
+                                  <tr key={v.id}>
+                                    <td className="font-mono text-xs">{v.sku}</td>
+                                    <td className="text-xs">{v.label}</td>
+                                    <td className="font-mono text-xs">
+                                      {formaterMontant(v.effective_selling_price)}
+                                    </td>
+                                    <td className="font-mono text-xs">{v.current_stock || 0}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        {/* Nouvelles variantes (création ou ajout) */}
+                        {variants.length > 0 && (
+                          <div className="overflow-x-auto">
+                            <table className="table table-sm">
+                              <thead>
+                                <tr>
+                                  <th>SKU</th>
+                                  <th>Options</th>
+                                  <th>Prix achat</th>
+                                  <th>Prix vente</th>
+                                  <th>Défaut</th>
+                                  <th></th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {variants.map((v, index) => (
+                                  <tr key={index}>
+                                    <td>
+                                      <input
+                                        type="text"
+                                        value={v.sku}
+                                        onChange={(e) => updateVariantField(index, 'sku', e.target.value)}
+                                        className="input input-bordered input-xs font-mono w-32"
+                                      />
+                                    </td>
+                                    <td>
+                                      <div className="flex flex-wrap gap-1">
+                                        {Object.entries(v.option_values).map(([k, val]) => (
+                                          <span key={k} className="badge badge-ghost badge-sm">
+                                            {k}: {val}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="number"
+                                        value={v.purchase_price}
+                                        onChange={(e) => updateVariantField(index, 'purchase_price', e.target.value)}
+                                        className="input input-bordered input-xs font-mono w-20"
+                                        placeholder="0"
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="number"
+                                        value={v.selling_price}
+                                        onChange={(e) => updateVariantField(index, 'selling_price', e.target.value)}
+                                        className="input input-bordered input-xs font-mono w-20"
+                                        placeholder="0"
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="radio"
+                                        name="default_variant"
+                                        className="radio radio-primary radio-xs"
+                                        checked={v.is_default}
+                                        onChange={() => {
+                                          setVariants(prev => prev.map((x, i) => ({
+                                            ...x,
+                                            is_default: i === index
+                                          })));
+                                        }}
+                                      />
+                                    </td>
+                                    <td>
+                                      <button
+                                        type="button"
+                                        onClick={() => removeVariant(index)}
+                                        className="btn btn-ghost btn-xs btn-circle text-error"
+                                      >
+                                        <Minus className="w-3 h-3" />
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {errors.variants && (
+                      <div className="alert alert-warning py-2">
+                        <AlertTriangle className="w-4 h-4" />
+                        <span className="text-xs">{errors.variants}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!hasVariants && (
+                  <div className="p-5">
+                    <div className="alert alert-info py-2">
+                      <Info className="w-4 h-4" />
+                      <span className="text-xs">
+                        Ce produit n'a pas de variantes. Activez les variantes pour gérer
+                        différentes tailles, couleurs, modèles, etc.
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* SECTION IMAGE */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -607,12 +1079,10 @@ const ProductForm = () => {
                   <h2 className="font-semibold text-sm">Image du produit</h2>
                 </div>
                 <div className="p-5 space-y-5">
-                  {/* IMAGE PRINCIPALE */}
                   <div>
                     <label className="label py-0 pb-1.5">
                       <span className="label-text text-sm font-medium">Image principale</span>
                     </label>
-
                     {imagePreview ? (
                       <div className="relative inline-block">
                         <img
@@ -624,7 +1094,6 @@ const ProductForm = () => {
                           type="button"
                           onClick={handleImageRemove}
                           className="btn btn-error btn-xs btn-circle absolute -top-2 -right-2 shadow"
-                          title="Supprimer l'image"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -643,7 +1112,6 @@ const ProductForm = () => {
                         </span>
                       </label>
                     )}
-
                     <input
                       ref={imageInputRef}
                       id="image-input"
@@ -652,7 +1120,6 @@ const ProductForm = () => {
                       onChange={handleImageSelect}
                       className="hidden"
                     />
-
                     <div className="flex gap-2 mt-3">
                       <button
                         type="button"
@@ -675,7 +1142,6 @@ const ProductForm = () => {
                     </div>
                   </div>
 
-                  {/* GALERIE */}
                   <div className="pt-4 border-t border-base-200">
                     <label className="label py-0 pb-1.5">
                       <span className="label-text text-sm font-medium flex items-center gap-2">
@@ -683,8 +1149,6 @@ const ProductForm = () => {
                         Galerie (optionnel)
                       </span>
                     </label>
-
-                    {/* Galerie existante (édition) */}
                     {galerieExistante.length > 0 && (
                       <div className="mb-3">
                         <p className="text-xs text-base-content/50 mb-2">Images enregistrées :</p>
@@ -708,8 +1172,6 @@ const ProductForm = () => {
                         </div>
                       </div>
                     )}
-
-                    {/* Nouvelles images */}
                     <div className="flex flex-wrap gap-3">
                       {galerieFiles.map((g, index) => (
                         <div key={`new-${index}`} className="relative">
@@ -727,7 +1189,6 @@ const ProductForm = () => {
                           </button>
                         </div>
                       ))}
-
                       <button
                         type="button"
                         onClick={() => galerieInputRef.current?.click()}
@@ -737,7 +1198,6 @@ const ProductForm = () => {
                         <span className="text-[10px] text-base-content/50 mt-0.5">Ajouter</span>
                       </button>
                     </div>
-
                     <input
                       ref={galerieInputRef}
                       type="file"
@@ -966,7 +1426,7 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* SECTION 4 : Date d'expiration */}
+            {/* SECTION 4 : Expiration */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -1074,7 +1534,7 @@ const ProductForm = () => {
             </div>
           </div>
 
-          {/* COLONNE APERÇU (1/3) */}
+          {/* COLONNE APERÇU */}
           <div className="lg:col-span-1 space-y-6">
             <div className="card bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/20 shadow-sm">
               <div className="card-body">
@@ -1149,6 +1609,19 @@ const ProductForm = () => {
                     )}
                   </div>
 
+                  {hasVariants && (
+                    <>
+                      <div className="divider my-3"></div>
+                      <div className="flex items-center gap-2 text-xs">
+                        <Layers className="w-3 h-3 text-primary" />
+                        <span className="text-base-content/60">Variantes :</span>
+                        <span className="badge badge-primary badge-sm">
+                          {variants.length > 0 ? variants.length : variantsExistantes.length}
+                        </span>
+                      </div>
+                    </>
+                  )}
+
                   {formData.has_expiry && (
                     <>
                       <div className="divider my-3"></div>
@@ -1179,7 +1652,6 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* Info box */}
             <div className="card bg-info/5 border border-info/20">
               <div className="card-body p-4">
                 <div className="flex items-start gap-2">
@@ -1190,13 +1662,15 @@ const ProductForm = () => {
                       Le <strong>code-barres EAN-13</strong> est généré automatiquement avec
                       une clé de contrôle valide. Le <strong>stock actuel</strong> est calculé
                       à partir des lots (FIFO).
+                      {hasVariants && (
+                        <> Les <strong>variantes</strong> ont chacune leur propre stock.</>
+                      )}
                     </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Aide marge */}
             {formData.purchase_price && formData.selling_price && (
               <div className={`card border ${marge >= 0 ? 'bg-success/5 border-success/20' : 'bg-error/5 border-error/20'}`}>
                 <div className="card-body p-4">
@@ -1255,6 +1729,43 @@ const ProductForm = () => {
           </div>
         </div>
       </form>
+    </div>
+  );
+};
+
+// ============================================================
+// Petit composant pour saisir une valeur d'option
+// ============================================================
+const OptionValueInput = ({ onAdd }) => {
+  const [value, setValue] = useState('');
+  const submit = () => {
+    if (value.trim()) {
+      onAdd(value.trim());
+      setValue('');
+    }
+  };
+  return (
+    <div className="join w-full">
+      <input
+        type="text"
+        placeholder="Ajouter une valeur (ex: S) puis Entrée"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            submit();
+          }
+        }}
+        className="input input-bordered input-sm join-item flex-1"
+      />
+      <button
+        type="button"
+        onClick={submit}
+        className="btn btn-primary btn-sm join-item"
+      >
+        <Plus className="w-3 h-3" />
+      </button>
     </div>
   );
 };

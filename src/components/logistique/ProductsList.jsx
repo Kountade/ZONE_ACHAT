@@ -1,18 +1,18 @@
 // src/components/stock/ProductsList.jsx
 // ============================================================
-// VERSION COMPLÈTE OPTIMISÉE - Pagination serveur + Recherche
+// VERSION COMPLÈTE OPTIMISÉE - Pagination serveur + Recherche + Variantes
 // ============================================================
 
 import React, { useEffect, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import AxiosInstance from '../AxiosInstance';
 import {
   Plus, Edit, Trash2, Search, Package,
   RefreshCw, X, CheckCircle, AlertCircle,
-  Eye, Filter,
+  Eye, Filter, Layers,
   ChevronLeft, ChevronRight, Grid3x3, List,
   Archive, AlertTriangle,
-  Clock
+  Clock, Sparkles
 } from 'lucide-react';
 
 // ============================================================
@@ -62,6 +62,12 @@ class ErrorBoundary extends React.Component {
 // ============================================================
 const ProductsListContent = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // ✅ NOUVEAU : lire les filtres depuis l'URL (has_variants, low_stock)
+  const hasVariantsFilter = searchParams.get('has_variants') === 'true';
+  const lowStockFilter = searchParams.get('low_stock') === 'true';
+
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -79,13 +85,15 @@ const ProductsListContent = () => {
   const [viewMode, setViewMode] = useState('list');
   const [isFirstLoad, setIsFirstLoad] = useState(true);
 
-  // ✅ Stats récupérées du backend
+  // ✅ Stats
   const [stats, setStats] = useState({
     total: 0,
     actifs: 0,
     inactifs: 0,
     rupture: 0,
-    stockFaible: 0
+    stockFaible: 0,
+    avecVariantes: 0,
+    alertesVariantes: 0,
   });
 
   // ============================================================
@@ -98,7 +106,6 @@ const ProductsListContent = () => {
 
   const getToken = () => localStorage.getItem('Token');
 
-  // ✅ Normalisation des réponses API
   const normalizeData = (data) => {
     if (Array.isArray(data)) return data;
     if (data && Array.isArray(data.results)) return data.results;
@@ -120,7 +127,7 @@ const ProductsListContent = () => {
   };
 
   // ============================================================
-  // ✅ CHARGEMENT DES PRODUITS (pagination serveur)
+  // ✅ CHARGEMENT DES PRODUITS
   // ============================================================
   const fetchProducts = useCallback(async (page = 1) => {
     setLoading(true);
@@ -139,25 +146,20 @@ const ProductsListContent = () => {
       if (categoryFilter !== 'all') params.append('category', categoryFilter);
       if (statusFilter !== 'all') params.append('status', statusFilter);
       if (searchTerm) params.append('search', searchTerm);
+      // ✅ NOUVEAU : filtres variantes
+      if (hasVariantsFilter) params.append('has_variants', 'true');
+      if (lowStockFilter) params.append('low_stock', 'true');
 
       const url = `/products/?${params.toString()}`;
-      console.log('🔍 fetchProducts:', url);
-
       const response = await AxiosInstance.get(url, {
         headers: { 'Authorization': `Token ${token}` }
       });
 
-      const data = response.data;
-      console.log('✅ Réponse API:', data);
-
-      const { results, count, hasMore } = getPaginatedInfo(data);
-
+      const { results, count } = getPaginatedInfo(response.data);
       setProducts(results);
       setTotalCount(count);
       setTotalPages(count > 0 ? Math.ceil(count / itemsPerPage) : 1);
-
       setIsFirstLoad(false);
-
     } catch (error) {
       console.error('❌ Erreur fetchProducts:', error);
       if (error.response?.status === 401) {
@@ -173,20 +175,18 @@ const ProductsListContent = () => {
     } finally {
       setLoading(false);
     }
-  }, [categoryFilter, statusFilter, searchTerm, itemsPerPage, navigate, showNotification]);
+  }, [categoryFilter, statusFilter, searchTerm, itemsPerPage, navigate, showNotification, hasVariantsFilter, lowStockFilter]);
 
   // ============================================================
-  // ✅ CHARGEMENT DES CATÉGORIES
+  // CHARGEMENT CATÉGORIES
   // ============================================================
   const fetchCategories = useCallback(async () => {
     try {
       const token = getToken();
       if (!token) return;
-
       const response = await AxiosInstance.get('/categories/?active=true', {
         headers: { 'Authorization': `Token ${token}` }
       });
-
       setCategories(normalizeData(response.data));
     } catch (error) {
       console.error('❌ Erreur chargement catégories:', error);
@@ -195,30 +195,26 @@ const ProductsListContent = () => {
   }, []);
 
   // ============================================================
-  // ✅ CHARGEMENT DES STATS (depuis le backend)
+  // ✅ CHARGEMENT STATS (inclut variantes)
   // ============================================================
   const fetchStats = useCallback(async () => {
     try {
       const token = getToken();
       if (!token) return;
 
-      // Compter par statut via l'API (annotations SQL)
-      const [allRes, activeRes, inactiveRes, outOfStockRes, lowStockRes] = await Promise.all([
-        AxiosInstance.get('/products/?page_size=1', {
-          headers: { 'Authorization': `Token ${token}` }
-        }).catch(() => ({ data: { count: 0 } })),
-        AxiosInstance.get('/products/?status=active&page_size=1', {
-          headers: { 'Authorization': `Token ${token}` }
-        }).catch(() => ({ data: { count: 0 } })),
-        AxiosInstance.get('/products/?status=inactive&page_size=1', {
-          headers: { 'Authorization': `Token ${token}` }
-        }).catch(() => ({ data: { count: 0 } })),
-        AxiosInstance.get('/products/?status=out_of_stock&page_size=1', {
-          headers: { 'Authorization': `Token ${token}` }
-        }).catch(() => ({ data: { count: 0 } })),
-        AxiosInstance.get('/products/?low_stock=true&page_size=1', {
-          headers: { 'Authorization': `Token ${token}` }
-        }).catch(() => ({ data: { count: 0 } })),
+      const headers = { 'Authorization': `Token ${token}` };
+
+      const [
+        allRes, activeRes, inactiveRes, outOfStockRes, lowStockRes,
+        variantsRes, variantAlertsRes
+      ] = await Promise.all([
+        AxiosInstance.get('/products/?page_size=1', { headers }).catch(() => ({ data: { count: 0 } })),
+        AxiosInstance.get('/products/?status=active&page_size=1', { headers }).catch(() => ({ data: { count: 0 } })),
+        AxiosInstance.get('/products/?status=inactive&page_size=1', { headers }).catch(() => ({ data: { count: 0 } })),
+        AxiosInstance.get('/products/?status=out_of_stock&page_size=1', { headers }).catch(() => ({ data: { count: 0 } })),
+        AxiosInstance.get('/products/?low_stock=true&page_size=1', { headers }).catch(() => ({ data: { count: 0 } })),
+        AxiosInstance.get('/products/?has_variants=true&page_size=1', { headers }).catch(() => ({ data: { count: 0 } })),
+        AxiosInstance.get('/products/low_stock_list/', { headers }).catch(() => ({ data: [] })),
       ]);
 
       const getCount = (res) => {
@@ -227,39 +223,79 @@ const ProductsListContent = () => {
         return d.count || 0;
       };
 
+      // ✅ Compter les alertes variantes
+      const alertsArray = Array.isArray(variantAlertsRes.data)
+        ? variantAlertsRes.data
+        : (variantAlertsRes.data?.results || []);
+      const variantsAlertsCount = alertsArray.filter(
+        p => p?.product?.has_variants === true
+      ).length;
+
       setStats({
         total: getCount(allRes),
         actifs: getCount(activeRes),
         inactifs: getCount(inactiveRes),
         rupture: getCount(outOfStockRes),
         stockFaible: getCount(lowStockRes),
+        avecVariantes: getCount(variantsRes),
+        alertesVariantes: variantsAlertsCount,
       });
-
     } catch (error) {
       console.error('❌ Erreur chargement stats:', error);
     }
   }, []);
 
   // ============================================================
-  // ✅ EFFET DE CHARGEMENT
+  // EFFETS
   // ============================================================
   useEffect(() => {
     fetchCategories();
     fetchStats();
   }, [fetchCategories, fetchStats]);
 
-  // Recharger les produits quand un filtre change
   useEffect(() => {
     setCurrentPage(1);
     fetchProducts(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categoryFilter, statusFilter, searchTerm, itemsPerPage]);
+  }, [categoryFilter, statusFilter, searchTerm, itemsPerPage, hasVariantsFilter, lowStockFilter]);
 
-  // Recharger quand la page change
   useEffect(() => {
     fetchProducts(currentPage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage]);
+
+  // ============================================================
+  // ✅ TOGGLE FILTRES URL
+  // ============================================================
+  const toggleVariantsFilter = () => {
+    const newParams = new URLSearchParams(searchParams);
+    if (hasVariantsFilter) {
+      newParams.delete('has_variants');
+    } else {
+      newParams.set('has_variants', 'true');
+    }
+    setSearchParams(newParams);
+    setCurrentPage(1);
+  };
+
+  const toggleLowStockFilter = () => {
+    const newParams = new URLSearchParams(searchParams);
+    if (lowStockFilter) {
+      newParams.delete('low_stock');
+    } else {
+      newParams.set('low_stock', 'true');
+    }
+    setSearchParams(newParams);
+    setCurrentPage(1);
+  };
+
+  const clearAllUrlFilters = () => {
+    const newParams = new URLSearchParams(searchParams);
+    newParams.delete('has_variants');
+    newParams.delete('low_stock');
+    setSearchParams(newParams);
+    setCurrentPage(1);
+  };
 
   // ============================================================
   // SUPPRESSION
@@ -358,6 +394,11 @@ const ProductsListContent = () => {
             <div className="p-6 text-center">
               <p className="text-gray-600">Voulez-vous vraiment supprimer ce produit ?</p>
               <p className="font-semibold text-error mt-2">{productToDelete.name}</p>
+              {productToDelete.has_variants && (
+                <p className="text-warning text-sm mt-2">
+                  ⚠️ Ce produit a des variantes qui seront aussi supprimées.
+                </p>
+              )}
               {(productToDelete.current_stock || 0) > 0 && (
                 <p className="text-warning text-sm mt-2">
                   ⚠️ Stock actuel : {productToDelete.current_stock} unités
@@ -385,6 +426,16 @@ const ProductsListContent = () => {
                 <Package className="w-7 h-7 text-primary" />
               </div>
               <h1 className="text-2xl sm:text-3xl font-black text-primary">Produits</h1>
+              {hasVariantsFilter && (
+                <span className="badge badge-primary gap-1">
+                  <Layers className="w-3 h-3" /> Variantes
+                </span>
+              )}
+              {lowStockFilter && (
+                <span className="badge badge-warning gap-1">
+                  <AlertTriangle className="w-3 h-3" /> Stock faible
+                </span>
+              )}
               {loading && !isFirstLoad && (
                 <RefreshCw className="w-5 h-5 text-primary animate-spin ml-2" />
               )}
@@ -402,6 +453,12 @@ const ProductsListContent = () => {
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Actualiser
             </button>
             <button
+              onClick={() => navigate('/produits/nouveau?with_variants=true')}
+              className="btn btn-sm sm:btn-md btn-outline gap-2"
+            >
+              <Sparkles className="w-4 h-4" /> Avec variantes
+            </button>
+            <button
               onClick={() => navigate('/produits/nouveau')}
               className="btn btn-sm sm:btn-md bg-gradient-to-r from-primary to-primary/80 text-white border-none shadow-lg gap-2"
             >
@@ -411,8 +468,8 @@ const ProductsListContent = () => {
         </div>
       </div>
 
-      {/* Cartes statistiques */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      {/* ✅ Cartes statistiques (avec variantes) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
         <div className="bg-white shadow-md rounded-xl p-3">
           <div className="flex items-center justify-between">
             <div>
@@ -458,6 +515,26 @@ const ProductsListContent = () => {
             <AlertCircle className="w-8 h-8 text-info/20" />
           </div>
         </div>
+        <div className="bg-white shadow-md rounded-xl p-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs text-gray-500">Variantes</p>
+              <p className="text-xl font-bold text-primary">{stats.avecVariantes}</p>
+            </div>
+            <Layers className="w-8 h-8 text-primary/20" />
+          </div>
+        </div>
+        <div className="bg-white shadow-md rounded-xl p-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs text-gray-500">Alertes var.</p>
+              <p className={`text-xl font-bold ${stats.alertesVariantes > 0 ? 'text-warning' : 'text-gray-400'}`}>
+                {stats.alertesVariantes}
+              </p>
+            </div>
+            <AlertTriangle className={`w-8 h-8 ${stats.alertesVariantes > 0 ? 'text-warning/20' : 'text-gray-200'}`} />
+          </div>
+        </div>
       </div>
 
       {/* Filtres */}
@@ -473,12 +550,40 @@ const ProductsListContent = () => {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
+
+          {/* ✅ Boutons de filtre rapides */}
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={toggleVariantsFilter}
+              className={`btn btn-sm ${hasVariantsFilter ? 'btn-primary' : 'btn-outline'} gap-2`}
+            >
+              <Layers className="w-4 h-4" />
+              {hasVariantsFilter ? '✓ ' : ''}Avec variantes
+            </button>
+            <button
+              onClick={toggleLowStockFilter}
+              className={`btn btn-sm ${lowStockFilter ? 'btn-warning' : 'btn-outline'} gap-2`}
+            >
+              <AlertTriangle className="w-4 h-4" />
+              {lowStockFilter ? '✓ ' : ''}Stock faible
+            </button>
+            {(hasVariantsFilter || lowStockFilter) && (
+              <button
+                onClick={clearAllUrlFilters}
+                className="btn btn-sm btn-ghost gap-1"
+              >
+                <X className="w-3 h-3" /> Effacer
+              </button>
+            )}
+          </div>
+
           <button
             onClick={() => setShowFilters(!showFilters)}
             className="btn btn-outline btn-sm sm:hidden gap-2"
           >
-            <Filter className="w-4 h-4" /> {showFilters ? 'Masquer' : 'Filtres'}
+            <Filter className="w-4 h-4" /> {showFilters ? 'Masquer' : 'Filtres avancés'}
           </button>
+
           <div className={`${showFilters ? 'grid' : 'hidden'} sm:grid grid-cols-1 sm:grid-cols-3 gap-3`}>
             <select
               className="select select-bordered w-full"
@@ -508,6 +613,7 @@ const ProductsListContent = () => {
                   setCategoryFilter('all');
                   setStatusFilter('all');
                   setSearchTerm('');
+                  clearAllUrlFilters();
                   setCurrentPage(1);
                 }}
               >
@@ -543,6 +649,7 @@ const ProductsListContent = () => {
                   <th className="py-3 hidden md:table-cell">Catégorie</th>
                   <th className="py-3 text-center">Stock</th>
                   <th className="py-3 text-center">Prix vente</th>
+                  <th className="py-3 text-center">Variantes</th>
                   <th className="py-3 text-center">Expiration</th>
                   <th className="py-3 text-center">Statut</th>
                   <th className="py-3 text-center">Actions</th>
@@ -556,6 +663,7 @@ const ProductsListContent = () => {
                       <td className="py-3 hidden md:table-cell"><div className="h-4 w-20 bg-gray-200 rounded"></div></td>
                       <td className="py-3 text-center"><div className="h-4 w-12 bg-gray-200 rounded mx-auto"></div></td>
                       <td className="py-3 text-center"><div className="h-4 w-16 bg-gray-200 rounded mx-auto"></div></td>
+                      <td className="py-3 text-center"><div className="h-4 w-8 bg-gray-200 rounded mx-auto"></div></td>
                       <td className="py-3 text-center"><div className="h-4 w-12 bg-gray-200 rounded mx-auto"></div></td>
                       <td className="py-3 text-center"><div className="h-6 w-16 bg-gray-200 rounded mx-auto"></div></td>
                       <td className="py-3 text-center"><div className="h-8 w-24 bg-gray-200 rounded mx-auto"></div></td>
@@ -565,10 +673,15 @@ const ProductsListContent = () => {
 
                 {!loading && products.length === 0 && (
                   <tr>
-                    <td colSpan="7" className="text-center py-16">
+                    <td colSpan="8" className="text-center py-16">
                       <div className="flex flex-col items-center gap-3">
                         <Package className="w-16 h-16 text-gray-300" />
                         <p className="text-gray-500 font-medium">Aucun produit trouvé</p>
+                        {(hasVariantsFilter || lowStockFilter) && (
+                          <p className="text-sm text-gray-400">
+                            Essayez de retirer les filtres actifs.
+                          </p>
+                        )}
                         <button
                           onClick={() => navigate('/produits/nouveau')}
                           className="btn btn-primary btn-sm gap-2"
@@ -597,7 +710,12 @@ const ProductsListContent = () => {
                           )}
                         </div>
                         <div>
-                          <p className="font-semibold">{product.name}</p>
+                          <p className="font-semibold flex items-center gap-1">
+                            {product.name}
+                            {product.has_variants && (
+                              <Layers className="w-3 h-3 text-primary" title="Avec variantes" />
+                            )}
+                          </p>
                           <p className="text-xs text-gray-500">{product.code}</p>
                         </div>
                       </div>
@@ -618,6 +736,15 @@ const ProductsListContent = () => {
                     </td>
                     <td className="text-center font-semibold">
                       {parseFloat(product.selling_price || 0).toLocaleString('fr-FR')} F
+                    </td>
+                    <td className="text-center">
+                      {product.has_variants ? (
+                        <span className="badge badge-primary badge-sm gap-1">
+                          <Layers className="w-3 h-3" /> Oui
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">—</span>
+                      )}
                     </td>
                     <td className="text-center">
                       {product.has_expiry ? (
@@ -689,7 +816,12 @@ const ProductsListContent = () => {
                           )}
                         </div>
                         <div>
-                          <h3 className="font-semibold">{product.name}</h3>
+                          <h3 className="font-semibold flex items-center gap-1">
+                            {product.name}
+                            {product.has_variants && (
+                              <Layers className="w-3 h-3 text-primary" />
+                            )}
+                          </h3>
                           <p className="text-xs text-gray-500">{product.code}</p>
                         </div>
                       </div>
@@ -700,6 +832,13 @@ const ProductsListContent = () => {
                       <p className="text-sm text-gray-600 line-clamp-2">
                         {product.description || 'Aucune description'}
                       </p>
+                      {product.has_variants && (
+                        <div className="pt-1">
+                          <span className="badge badge-primary badge-sm gap-1">
+                            <Layers className="w-3 h-3" /> Produit avec variantes
+                          </span>
+                        </div>
+                      )}
                       <div className="flex justify-between items-center pt-2">
                         <div>
                           <p className="text-xs text-gray-500">Stock</p>
@@ -743,7 +882,7 @@ const ProductsListContent = () => {
           </div>
         )}
 
-        {/* ✅ PAGINATION SERVEUR */}
+        {/* PAGINATION */}
         {totalCount > 0 && (
           <div className="px-6 py-4 border-t flex flex-col sm:flex-row items-center justify-between gap-4 bg-gray-50">
             <div className="text-sm text-gray-500">
