@@ -1,643 +1,696 @@
 // src/components/users/UtilisateurForm.jsx
-// Formulaire de création/modification d'un utilisateur - Pleine largeur
+// Formulaire utilisateur — design inspiré de EntrepotForm
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import axiosInstance from '../AxiosInstance';
 import {
-  ArrowLeft, Save, X, User, Mail, Phone, MapPin,
-  Calendar, Lock, UserCog, Shield, AlertCircle,
-  CheckCircle, Loader2, Eye, EyeOff, Wifi, WifiOff,
-  UserPlus, BadgeCheck, Users, UserCheck,
-  AtSign, Home, Calendar as CalendarIcon, Smartphone,
-  Key, Award, BookOpen, Building2, Globe
+  ArrowLeft, Save, Loader2, AlertCircle, CheckCircle,
+  User, Mail, Phone, MapPin, Calendar, Shield, Lock,
+  Eye, EyeOff, Check, UserPlus, UserCog, Trash2,
+  BadgeCheck, Info, AtSign, ShieldCheck, Briefcase,
+  Calculator, Package, Wallet, Truck, UserCheck, Users, Power
 } from 'lucide-react';
+import AxiosInstance from '../AxiosInstance';
+
+// ============================================================
+// Rôles (CustomUser.ROLE_CHOICES)
+// ============================================================
+const ROLES = [
+  { value: 'admin',        label: 'Administrateur', description: 'Accès total au système',    icon: ShieldCheck, color: 'text-error' },
+  { value: 'gestionnaire', label: 'Gestionnaire',   description: 'Gestion opérationnelle',    icon: Briefcase,   color: 'text-primary' },
+  { value: 'comptable',    label: 'Comptable',      description: 'Finances et comptabilité',  icon: Calculator,  color: 'text-info' },
+  { value: 'magasinier',   label: 'Magasinier',     description: 'Gestion des stocks',        icon: Package,     color: 'text-warning' },
+  { value: 'caissier',     label: 'Caissier',       description: 'Encaissements et caisse',   icon: Wallet,      color: 'text-success' },
+  { value: 'livreur',      label: 'Livreur',        description: 'Livraisons clients',        icon: Truck,       color: 'text-secondary' },
+  { value: 'vendeur',      label: 'Vendeur',        description: 'Ventes et encaissement',    icon: UserCheck,   color: 'text-accent' },
+  { value: 'client',       label: 'Client',         description: 'Espace client',             icon: Users,       color: 'text-base-content/60' },
+];
+
+const NON_ID = ['nouveau', 'new', 'creer', 'ajouter', 'create'];
+
+const EMPTY_FORM = {
+  email: '', username: '', password: '', password_confirm: '',
+  first_name: '', last_name: '', role: 'vendeur',
+  phone_number: '', address: '', birthday: '', is_active: true,
+};
 
 const UtilisateurForm = () => {
-  const navigate = useNavigate();
   const { id } = useParams();
-  const isEditing = Boolean(id);
+  const navigate = useNavigate();
 
-  const [formData, setFormData] = useState({
-    email: '',
-    username: '',
-    password: '',
-    password_confirm: '',
-    first_name: '',
-    last_name: '',
-    role: 'eleve',
-    phone_number: '',
-    address: '',
-    birthday: '',
-    is_active: true
-  });
-  
-  const [loading, setLoading] = useState(false);
-  const [loadingData, setLoadingData] = useState(false);
-  const [errors, setErrors] = useState({});
-  const [notification, setNotification] = useState({ show: false, message: '', type: 'success' });
-  const [showPassword, setShowPassword] = useState(false);
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [currentUser, setCurrentUser] = useState(null);
-  const [selectedRole, setSelectedRole] = useState('eleve');
+  const estEdition =
+    Boolean(id) && !NON_ID.includes(String(id).toLowerCase()) && !isNaN(Number(id));
 
-  // ============================================================
-  // SURVEILLER LA CONNEXION
-  // ============================================================
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+  const [chargement, setChargement]               = useState(false);
+  const [chargementInitial, setChargementInitial] = useState(estEdition);
+  const [erreur, setErreur]                       = useState(null);
+  const [succes, setSucces]                       = useState(false);
+  const [errors, setErrors]                       = useState({});
+  const [showDeleteModal, setShowDeleteModal]     = useState(false);
+  const [showPassword, setShowPassword]           = useState(false);
 
-  // ============================================================
-  // NOTIFICATIONS
-  // ============================================================
-  const showNotification = (message, type = 'success') => {
-    setNotification({ show: true, message, type });
-    setTimeout(() => setNotification(prev => ({ ...prev, show: false })), 4000);
-  };
+  const [formData, setFormData] = useState(EMPTY_FORM);
 
-  // ============================================================
-  // CHARGEMENT DES DONNÉES (pour édition)
-  // ============================================================
-  useEffect(() => {
-    const loadData = async () => {
-      if (!isEditing) return;
-      
-      setLoadingData(true);
-      try {
-        const token = localStorage.getItem('Token');
-        if (!token) {
-          showNotification('Session expirée', 'error');
-          setTimeout(() => navigate('/login'), 2000);
-          return;
-        }
+  // ── Initiales pour l'avatar
+  const initials = useMemo(() => {
+    const f = formData.first_name?.trim()?.[0] || '';
+    const l = formData.last_name?.trim()?.[0]  || '';
+    return (f + l).toUpperCase() || formData.email?.[0]?.toUpperCase() || '?';
+  }, [formData.first_name, formData.last_name, formData.email]);
 
-        const headers = { headers: { Authorization: `Token ${token}` } };
+  // ── Force du mot de passe
+  const passwordStrength = useMemo(() => {
+    const p = formData.password;
+    if (!p) return null;
+    let score = 0;
+    if (p.length >= 8)          score++;
+    if (p.length >= 12)         score++;
+    if (/[A-Z]/.test(p))        score++;
+    if (/[0-9]/.test(p))        score++;
+    if (/[^A-Za-z0-9]/.test(p)) score++;
+    if (score <= 2) return { level: 'Faible', color: 'bg-error',   text: 'text-error',   percent: 33 };
+    if (score <= 3) return { level: 'Moyen',  color: 'bg-warning', text: 'text-warning', percent: 66 };
+    return             { level: 'Fort',   color: 'bg-success', text: 'text-success', percent: 100 };
+  }, [formData.password]);
 
-        // Charger l'utilisateur
-        const userRes = await axiosInstance.get(`/users/${id}/`, headers);
-        const user = userRes.data;
-        
-        setFormData({
-          email: user.email || '',
-          username: user.username || '',
-          first_name: user.first_name || '',
-          last_name: user.last_name || '',
-          role: user.role || 'eleve',
-          phone_number: user.phone_number || '',
-          address: user.address || '',
-          birthday: user.birthday || '',
-          is_active: user.is_active !== undefined ? user.is_active : true,
-          password: '',
-          password_confirm: ''
-        });
-        setSelectedRole(user.role || 'eleve');
-
-        // Charger l'utilisateur connecté
-        try {
-          const meRes = await axiosInstance.get('/users/me/', headers);
-          setCurrentUser(meRes.data);
-        } catch (meError) {
-          console.warn('⚠️ Impossible de charger le profil:', meError);
-        }
-
-      } catch (error) {
-        console.error('❌ Erreur chargement:', error);
-        if (error.response?.status === 404) {
-          showNotification('Utilisateur non trouvé', 'error');
-          setTimeout(() => navigate('/utilisateurs'), 1500);
-        } else if (error.response?.status === 403) {
-          showNotification('Vous n\'avez pas la permission de voir cet utilisateur', 'error');
-          setTimeout(() => navigate('/utilisateurs'), 1500);
-        } else {
-          showNotification('Erreur de chargement', 'error');
-        }
-      } finally {
-        setLoadingData(false);
-      }
-    };
-
-    loadData();
-  }, [id, isEditing, navigate]);
-
-  // ============================================================
-  // GESTION DES CHAMPS
-  // ============================================================
-  const handleChange = (e) => {
-    const { name, value, type, checked } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: type === 'checkbox' ? checked : value
-    }));
-    if (name === 'role') {
-      setSelectedRole(value);
-    }
-    // Effacer l'erreur du champ
-    if (errors[name]) {
-      setErrors(prev => ({ ...prev, [name]: '' }));
-    }
-  };
-
-  // ============================================================
-  // SOUMISSION
-  // ============================================================
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setErrors({});
-
-    try {
-      const token = localStorage.getItem('Token');
-      if (!token) {
-        showNotification('Session expirée', 'error');
-        setTimeout(() => navigate('/login'), 2000);
-        return;
-      }
-
-      const headers = { headers: { Authorization: `Token ${token}` } };
-      
-      // Préparer les données
-      const data = { ...formData };
-      
-      // Si le mot de passe est vide en édition, on ne l'envoie pas
-      if (isEditing && !data.password) {
-        delete data.password;
-        delete data.password_confirm;
-      } else {
-        // Sinon on vérifie la correspondance
-        if (data.password !== data.password_confirm) {
-          setErrors({ password_confirm: 'Les mots de passe ne correspondent pas' });
-          setLoading(false);
-          return;
-        }
-        // On retire password_confirm avant l'envoi
-        delete data.password_confirm;
-      }
-
-      let response;
-      if (isEditing) {
-        response = await axiosInstance.put(`/users/${id}/`, data, headers);
-        showNotification('Utilisateur modifié avec succès', 'success');
-      } else {
-        response = await axiosInstance.post('/users/', data, headers);
-        showNotification('Utilisateur créé avec succès', 'success');
-      }
-
-      setTimeout(() => navigate(`/utilisateurs/${response.data.id}`), 1500);
-
-    } catch (error) {
-      console.error('❌ Erreur soumission:', error);
-      if (error.response?.status === 400) {
-        setErrors(error.response.data || {});
-        showNotification('Veuillez corriger les erreurs', 'error');
-      } else if (error.response?.status === 403) {
-        showNotification('Vous n\'avez pas la permission', 'error');
-      } else if (error.response?.status === 401) {
-        showNotification('Session expirée', 'error');
-        setTimeout(() => navigate('/login'), 2000);
-      } else {
-        showNotification('Erreur lors de l\'enregistrement', 'error');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // ============================================================
-  // ROLES OPTIONS
-  // ============================================================
-  const roleOptions = [
-    { value: 'super_admin', label: 'Super Administrateur', icon: Shield, color: 'text-error', bg: 'bg-error/10' },
-    { value: 'direction', label: 'Direction', icon: UserCog, color: 'text-primary', bg: 'bg-primary/10' },
-    { value: 'administratif', label: 'Personnel Administratif', icon: UserCheck, color: 'text-info', bg: 'bg-info/10' },
-    { value: 'enseignant', label: 'Enseignant', icon: User, color: 'text-warning', bg: 'bg-warning/10' },
-    { value: 'eleve', label: 'Élève', icon: Users, color: 'text-success', bg: 'bg-success/10' },
-    { value: 'vie_scolaire', label: 'Vie Scolaire', icon: Users, color: 'text-secondary', bg: 'bg-secondary/10' },
-    { value: 'alumni', label: 'Ancien Élève', icon: User, color: 'text-gray-500', bg: 'bg-gray-100' }
-  ];
-
-  const getRoleInfo = (roleValue) => {
-    return roleOptions.find(r => r.value === roleValue) || roleOptions[4];
-  };
-
-  const roleInfo = getRoleInfo(selectedRole);
+  // ── Rôle sélectionné
+  const roleInfo = ROLES.find(r => r.value === formData.role) || ROLES[6];
   const RoleIcon = roleInfo.icon;
 
   // ============================================================
-  // RENDU - CHARGEMENT
+  // CHARGEMENT INITIAL
   // ============================================================
-  if (loadingData) {
+  useEffect(() => {
+    if (!estEdition) return;
+    const loadUser = async () => {
+      try {
+        const { data } = await AxiosInstance.get(`/users/${id}/`);
+        setFormData({
+          ...EMPTY_FORM,
+          email:        data.email        || '',
+          username:     data.username     || '',
+          first_name:   data.first_name   || '',
+          last_name:    data.last_name    || '',
+          role:         data.role         || 'vendeur',
+          phone_number: data.phone_number || '',
+          address:      data.address      || '',
+          birthday:     data.birthday     || '',
+          is_active:    data.is_active ?? true,
+        });
+      } catch {
+        setErreur("Impossible de charger l'utilisateur");
+      } finally {
+        setChargementInitial(false);
+      }
+    };
+    loadUser();
+  }, [id, estEdition]);
+
+  // ============================================================
+  // HANDLERS
+  // ============================================================
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setFormData(prev => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
+    if (errors[name]) setErrors(prev => ({ ...prev, [name]: '' }));
+  };
+
+  const validate = () => {
+    const newErrors = {};
+    if (!formData.email.trim()) newErrors.email = "L'email est requis";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) newErrors.email = 'Email invalide';
+
+    if (!estEdition || formData.password) {
+      if (formData.password.length < 8) newErrors.password = 'Minimum 8 caractères';
+      if (formData.password !== formData.password_confirm) newErrors.password_confirm = 'Ne correspond pas';
+    }
+    setErrors(newErrors);
+    return Object.keys(newErrors).length === 0;
+  };
+
+  // ============================================================
+  // SUBMIT
+  // ============================================================
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!validate()) {
+      setErreur('Veuillez corriger les champs en rouge');
+      return;
+    }
+    setChargement(true);
+    setErreur(null);
+    try {
+      const payload = { ...formData };
+      if (estEdition && !payload.password) delete payload.password;
+      delete payload.password_confirm;
+
+      if (estEdition) {
+        await AxiosInstance.patch(`/users/${id}/`, payload);
+      } else {
+        await AxiosInstance.post('/users/', payload);
+      }
+      setSucces(true);
+      setTimeout(() => navigate('/utilisateurs'), 1200);
+    } catch (err) {
+      if (err.response?.data) {
+        setErrors(err.response.data);
+        const list = Object.values(err.response.data).flat();
+        setErreur(list.join(', '));
+      } else {
+        setErreur("Erreur lors de l'enregistrement");
+      }
+    } finally {
+      setChargement(false);
+    }
+  };
+
+  // ============================================================
+  // DELETE
+  // ============================================================
+  const handleDelete = async () => {
+    try {
+      await AxiosInstance.delete(`/users/${id}/`);
+      setSucces(true);
+      setTimeout(() => navigate('/utilisateurs'), 1200);
+    } catch {
+      setErreur('Erreur lors de la suppression');
+    }
+    setShowDeleteModal(false);
+  };
+
+  // ============================================================
+  // LOADING
+  // ============================================================
+  if (chargementInitial) {
     return (
-      <div className="flex items-center justify-center min-h-[calc(100vh-200px)] w-full bg-gray-50">
+      <div className="flex items-center justify-center py-20 w-full">
         <div className="text-center">
-          <Loader2 className="w-12 h-12 text-primary animate-spin mx-auto" />
-          <p className="text-base font-semibold text-gray-500 mt-4 animate-pulse">
-            Chargement de l'utilisateur...
-          </p>
+          <Loader2 className="w-12 h-12 animate-spin text-primary mx-auto mb-3" />
+          <p className="text-sm text-base-content/60">Chargement du formulaire...</p>
         </div>
       </div>
     );
   }
 
   // ============================================================
-  // RENDU - PRINCIPAL
+  // RENDER
   // ============================================================
   return (
-    <div className="w-full min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
-      
-      {/* ============================================================
-          NOTIFICATION TOAST
-          ============================================================ */}
-      {notification.show && (
-        <div className="fixed top-20 right-4 sm:right-6 z-50 animate-slideDown">
-          <div className={`alert ${notification.type === 'success' ? 'alert-success' : notification.type === 'error' ? 'alert-error' : 'alert-info'} shadow-xl rounded-xl max-w-md`}>
-            <div className="flex items-center gap-2">
-              {notification.type === 'success' ? 
-                <CheckCircle className="w-4 h-4 flex-shrink-0" /> : 
-                notification.type === 'error' ?
-                <AlertCircle className="w-4 h-4 flex-shrink-0" /> :
-                <Info className="w-4 h-4 flex-shrink-0" />
-              }
-              <span className="font-medium text-sm">{notification.message}</span>
+    <div className="w-full min-h-screen bg-base-200/40 pb-24">
+      {/* ═══════════ EN-TÊTE STICKY ═══════════ */}
+      <div className="w-full sticky top-0 z-20 bg-base-100 border-b border-base-300 shadow-sm">
+        <div className="flex items-center gap-4 px-6 py-3">
+          <button
+            onClick={() => navigate('/utilisateurs')}
+            className="btn btn-ghost btn-sm btn-circle"
+            type="button"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div className="flex-1 min-w-0">
+            <div className="text-xs text-base-content/50 uppercase mb-0.5">
+              Utilisateurs / <span className="text-primary">{estEdition ? 'Édition' : 'Création'}</span>
             </div>
-            <button 
-              className="btn btn-ghost btn-xs btn-circle" 
-              onClick={() => setNotification(prev => ({ ...prev, show: false }))}
+            <h1 className="text-xl font-bold flex items-center gap-2 truncate">
+              {estEdition
+                ? <><UserCog className="w-5 h-5 text-primary" /> Modifier l'utilisateur</>
+                : <><UserPlus className="w-5 h-5 text-primary" /> Nouvel utilisateur</>}
+            </h1>
+          </div>
+          {estEdition && (
+            <button
+              onClick={() => setShowDeleteModal(true)}
+              className="btn btn-error btn-sm gap-2"
+              type="button"
             >
-              <X className="w-3 h-3" />
+              <Trash2 className="w-4 h-4" />
+              <span className="hidden sm:inline">Supprimer</span>
             </button>
+          )}
+        </div>
+      </div>
+
+      {/* ═══════════ ALERTES ═══════════ */}
+      {succes && (
+        <div className="w-full alert alert-success rounded-none py-2">
+          <CheckCircle className="w-5 h-5" />
+          <span>Utilisateur {estEdition ? 'modifié' : 'créé'} avec succès !</span>
+        </div>
+      )}
+      {erreur && (
+        <div className="w-full alert alert-error rounded-none py-2">
+          <AlertCircle className="w-5 h-5" />
+          <span>{erreur}</span>
+        </div>
+      )}
+
+      {/* ═══════════ MODAL SUPPRESSION ═══════════ */}
+      {showDeleteModal && (
+        <div className="modal modal-open">
+          <div className="modal-box max-w-md p-0 overflow-hidden">
+            <div className="bg-error/10 p-4 text-center">
+              <div className="w-16 h-16 rounded-full bg-error/20 flex items-center justify-center mx-auto mb-3">
+                <Trash2 className="w-8 h-8 text-error" />
+              </div>
+              <h3 className="text-xl font-bold text-error">Confirmer la suppression</h3>
+            </div>
+            <div className="p-6 text-center">
+              <p className="text-base-content/70">Voulez-vous vraiment supprimer cet utilisateur ?</p>
+              <p className="font-semibold text-error mt-2">
+                {formData.first_name} {formData.last_name} ({formData.email})
+              </p>
+            </div>
+            <div className="flex gap-3 p-4 bg-base-200/40">
+              <button
+                type="button"
+                className="btn btn-ghost flex-1"
+                onClick={() => setShowDeleteModal(false)}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="btn btn-error flex-1 gap-2"
+                onClick={handleDelete}
+              >
+                <Trash2 className="w-4 h-4" /> Supprimer
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* ============================================================
-          EN-TÊTE - PLEINE LARGEUR
-          ============================================================ */}
-      <div className="w-full relative overflow-hidden bg-gradient-to-r from-primary/10 via-primary/5 to-transparent px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-primary/5 rounded-full filter blur-3xl"></div>
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 relative z-10">
-          <div className="flex items-center gap-4">
-            <button 
-              onClick={() => navigate('/utilisateurs')} 
-              className="btn btn-ghost btn-sm gap-2 hover:bg-primary/10 transition-all"
-            >
-              <ArrowLeft className="w-4 h-4" /> Retour
-            </button>
-            <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-xl ${roleInfo.bg}`}>
-                {isEditing ? <UserCog className={`w-7 h-7 ${roleInfo.color}`} /> : <UserPlus className={`w-7 h-7 ${roleInfo.color}`} />}
-              </div>
-              <div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-gray-800">
-                  {isEditing ? 'Modifier l\'utilisateur' : 'Nouvel utilisateur'}
-                </h1>
-                <p className="text-sm text-gray-500">
-                  {isEditing ? `Modification de ${formData.first_name || ''} ${formData.last_name || ''}` : 'Création d\'un nouvel utilisateur'}
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className={`badge ${isOnline ? 'badge-success' : 'badge-error'} gap-1 px-2 py-2 text-xs`}>
-            {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-            {isOnline ? 'En ligne' : 'Hors ligne'}
-          </div>
-        </div>
-      </div>
+      {/* ═══════════ FORMULAIRE ═══════════ */}
+      <form onSubmit={handleSubmit}>
+        <div className="w-full grid grid-cols-1 lg:grid-cols-3 gap-6 p-6">
 
-      {/* ============================================================
-          FORMULAIRE - PLEINE LARGEUR
-          ============================================================ */}
-      <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
-        
-        <div className="bg-white rounded-xl shadow-xl border border-gray-200 overflow-hidden">
-          <form onSubmit={handleSubmit} className="p-4 sm:p-6 lg:p-8">
-            
-            {/* ============================================================
-                GRILLE 2 COLONNES - FORMULAIRE
-                ============================================================ */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              
-              {/* ============================================================
-                  COLONNE GAUCHE
-                  ============================================================ */}
-              <div className="space-y-6">
-                
-                {/* Section: Identité */}
-                <div className="bg-gray-50/80 rounded-xl p-4 sm:p-5 border border-gray-100">
-                  <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2 mb-4">
-                    <User className="w-4 h-4 text-primary" /> Identité
-                  </h3>
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="form-control">
-                        <label className="label text-sm font-medium">Prénom</label>
-                        <input
-                          type="text"
-                          name="first_name"
-                          className={`input input-bordered w-full ${errors.first_name ? 'input-error' : ''}`}
-                          value={formData.first_name}
-                          onChange={handleChange}
-                          placeholder="Prénom"
-                        />
-                        {errors.first_name && (
-                          <span className="text-error text-xs mt-1">{errors.first_name}</span>
-                        )}
-                      </div>
-                      <div className="form-control">
-                        <label className="label text-sm font-medium">Nom</label>
-                        <input
-                          type="text"
-                          name="last_name"
-                          className={`input input-bordered w-full ${errors.last_name ? 'input-error' : ''}`}
-                          value={formData.last_name}
-                          onChange={handleChange}
-                          placeholder="Nom"
-                        />
-                        {errors.last_name && (
-                          <span className="text-error text-xs mt-1">{errors.last_name}</span>
-                        )}
-                      </div>
+          {/* ═══════════ COLONNE PRINCIPALE (2/3) ═══════════ */}
+          <div className="lg:col-span-2 space-y-6">
+
+            {/* ── SECTION 1 : Identité ── */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <User className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Identité</h2>
+                </div>
+                <div className="p-5 space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">Prénom</span>
+                      </label>
+                      <input
+                        type="text"
+                        name="first_name"
+                        className={`input input-bordered w-full ${errors.first_name ? 'input-error' : ''}`}
+                        value={formData.first_name}
+                        onChange={handleChange}
+                        maxLength="100"
+                        placeholder="Ex : Jean"
+                      />
+                      {errors.first_name && <span className="text-error text-xs mt-1">{errors.first_name}</span>}
                     </div>
-                    <div className="form-control">
-                      <label className="label text-sm font-medium">Nom d'utilisateur (username)</label>
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">Nom</span>
+                      </label>
+                      <input
+                        type="text"
+                        name="last_name"
+                        className={`input input-bordered w-full ${errors.last_name ? 'input-error' : ''}`}
+                        value={formData.last_name}
+                        onChange={handleChange}
+                        maxLength="100"
+                        placeholder="Ex : Dupont"
+                      />
+                      {errors.last_name && <span className="text-error text-xs mt-1">{errors.last_name}</span>}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">
+                          <AtSign className="w-3 h-3 mr-1 inline" /> Nom d'utilisateur
+                        </span>
+                      </label>
                       <input
                         type="text"
                         name="username"
-                        className={`input input-bordered w-full ${errors.username ? 'input-error' : ''}`}
+                        className={`input input-bordered w-full font-mono ${errors.username ? 'input-error' : ''}`}
                         value={formData.username}
                         onChange={handleChange}
-                        placeholder="Nom d'utilisateur"
+                        maxLength="50"
+                        placeholder="Ex : jdupont"
                       />
-                      {errors.username && (
-                        <span className="text-error text-xs mt-1">{errors.username}</span>
-                      )}
+                      {errors.username && <span className="text-error text-xs mt-1">{errors.username}</span>}
+                    </div>
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">
+                          <Calendar className="w-3 h-3 mr-1 inline" /> Date de naissance
+                        </span>
+                      </label>
+                      <input
+                        type="date"
+                        name="birthday"
+                        className={`input input-bordered w-full ${errors.birthday ? 'input-error' : ''}`}
+                        value={formData.birthday}
+                        onChange={handleChange}
+                      />
+                      {errors.birthday && <span className="text-error text-xs mt-1">{errors.birthday}</span>}
                     </div>
                   </div>
                 </div>
+              </div>
+            </div>
 
-                {/* Section: Contact */}
-                <div className="bg-gray-50/80 rounded-xl p-4 sm:p-5 border border-gray-100">
-                  <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2 mb-4">
-                    <Mail className="w-4 h-4 text-primary" /> Contact
-                  </h3>
-                  <div className="space-y-4">
-                    <div className="form-control">
-                      <label className="label text-sm font-medium">Email</label>
+            {/* ── SECTION 2 : Coordonnées ── */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Coordonnées</h2>
+                </div>
+                <div className="p-5 space-y-5">
+                  <div className="form-control w-full">
+                    <label className="label py-0 pb-1.5">
+                      <span className="label-text text-sm font-medium">
+                        Email <span className="text-error">*</span>
+                      </span>
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-base-content/40" />
                       <input
                         type="email"
                         name="email"
-                        className={`input input-bordered w-full ${errors.email ? 'input-error' : ''}`}
+                        className={`input input-bordered w-full pl-10 ${errors.email ? 'input-error' : ''}`}
                         value={formData.email}
                         onChange={handleChange}
-                        placeholder="email@exemple.com"
                         required
+                        placeholder="jean.dupont@exemple.com"
                       />
-                      {errors.email && (
-                        <span className="text-error text-xs mt-1">{errors.email}</span>
-                      )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="form-control">
-                        <label className="label text-sm font-medium">Téléphone</label>
+                    {errors.email && <span className="text-error text-xs mt-1">{errors.email}</span>}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">Téléphone</span>
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-base-content/40" />
                         <input
                           type="text"
                           name="phone_number"
-                          className={`input input-bordered w-full ${errors.phone_number ? 'input-error' : ''}`}
+                          className={`input input-bordered w-full pl-10 font-mono ${errors.phone_number ? 'input-error' : ''}`}
                           value={formData.phone_number}
                           onChange={handleChange}
-                          placeholder="+225 01 23 45 67 89"
+                          maxLength="20"
+                          placeholder="+221 77 123 45 67"
                         />
-                        {errors.phone_number && (
-                          <span className="text-error text-xs mt-1">{errors.phone_number}</span>
-                        )}
                       </div>
-                      <div className="form-control">
-                        <label className="label text-sm font-medium">Date de naissance</label>
-                        <input
-                          type="date"
-                          name="birthday"
-                          className={`input input-bordered w-full ${errors.birthday ? 'input-error' : ''}`}
-                          value={formData.birthday}
-                          onChange={handleChange}
-                        />
-                        {errors.birthday && (
-                          <span className="text-error text-xs mt-1">{errors.birthday}</span>
-                        )}
-                      </div>
+                      {errors.phone_number && <span className="text-error text-xs mt-1">{errors.phone_number}</span>}
                     </div>
-                    <div className="form-control">
-                      <label className="label text-sm font-medium">Adresse</label>
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">
+                          <MapPin className="w-3 h-3 mr-1 inline" /> Adresse
+                        </span>
+                      </label>
                       <input
                         type="text"
                         name="address"
                         className={`input input-bordered w-full ${errors.address ? 'input-error' : ''}`}
                         value={formData.address}
                         onChange={handleChange}
-                        placeholder="Adresse complète"
+                        maxLength="200"
+                        placeholder="Rue, ville, pays"
                       />
-                      {errors.address && (
-                        <span className="text-error text-xs mt-1">{errors.address}</span>
-                      )}
+                      {errors.address && <span className="text-error text-xs mt-1">{errors.address}</span>}
                     </div>
                   </div>
                 </div>
               </div>
+            </div>
 
-              {/* ============================================================
-                  COLONNE DROITE
-                  ============================================================ */}
-              <div className="space-y-6">
-                
-                {/* Section: Rôle */}
-                <div className="bg-gray-50/80 rounded-xl p-4 sm:p-5 border border-gray-100">
-                  <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2 mb-4">
-                    <Shield className="w-4 h-4 text-primary" /> Rôle
-                  </h3>
-                  
-                  <div className="form-control mb-4">
-                    <label className="label text-sm font-medium">Sélectionner un rôle</label>
+            {/* ── SECTION 3 : Rôle ── */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Rôle</h2>
+                </div>
+                <div className="p-5 space-y-5">
+                  <div className="form-control w-full">
+                    <label className="label py-0 pb-1.5">
+                      <span className="label-text text-sm font-medium">
+                        Rôle <span className="text-error">*</span>
+                      </span>
+                    </label>
                     <select
                       name="role"
                       className={`select select-bordered w-full ${errors.role ? 'select-error' : ''}`}
                       value={formData.role}
                       onChange={handleChange}
                     >
-                      {roleOptions.map(opt => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      {ROLES.map(r => (
+                        <option key={r.value} value={r.value}>{r.label}</option>
                       ))}
                     </select>
-                    {errors.role && (
-                      <span className="text-error text-xs mt-1">{errors.role}</span>
-                    )}
+                    {errors.role && <span className="text-error text-xs mt-1">{errors.role}</span>}
                   </div>
 
-                  {/* Aperçu du rôle sélectionné */}
-                  <div className={`flex items-center gap-3 p-3 rounded-xl ${roleInfo.bg} border border-gray-200`}>
-                    <div className={`p-2 rounded-full ${roleInfo.bg}`}>
+                  {/* Aperçu rôle */}
+                  <div className="flex items-center gap-3 p-3 rounded-xl bg-base-200/50 border border-base-300">
+                    <div className="p-2 rounded-lg bg-base-100">
                       <RoleIcon className={`w-5 h-5 ${roleInfo.color}`} />
                     </div>
                     <div>
-                      <p className="font-semibold text-gray-800">{roleInfo.label}</p>
-                      <p className="text-xs text-gray-500">
-                        {selectedRole === 'super_admin' && 'Accès total à toutes les fonctionnalités'}
-                        {selectedRole === 'direction' && 'Gestion de l\'établissement et des finances'}
-                        {selectedRole === 'administratif' && 'Gestion administrative et des dossiers'}
-                        {selectedRole === 'enseignant' && 'Gestion des cours et des notes'}
-                        {selectedRole === 'eleve' && 'Accès à l\'espace élève'}
-                        {selectedRole === 'vie_scolaire' && 'Gestion de la vie scolaire'}
-                        {selectedRole === 'alumni' && 'Accès à l\'espace ancien élève'}
-                      </p>
+                      <p className="font-semibold text-sm">{roleInfo.label}</p>
+                      <p className="text-xs text-base-content/60">{roleInfo.description}</p>
                     </div>
-                  </div>
-                </div>
-
-                {/* Section: Statut */}
-                <div className="bg-gray-50/80 rounded-xl p-4 sm:p-5 border border-gray-100">
-                  <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2 mb-4">
-                    <BadgeCheck className="w-4 h-4 text-primary" /> Statut
-                  </h3>
-                  <div className="flex items-center gap-4 p-3 bg-white rounded-xl border border-gray-200">
-                    <label className="flex items-center gap-3 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        name="is_active"
-                        className="toggle toggle-success toggle-lg"
-                        checked={formData.is_active}
-                        onChange={handleChange}
-                      />
-                      <div>
-                        <span className="text-sm font-medium">
-                          {formData.is_active ? 'Compte actif' : 'Compte inactif'}
-                        </span>
-                        <p className="text-xs text-gray-400">
-                          {formData.is_active 
-                            ? 'L\'utilisateur peut se connecter' 
-                            : 'L\'utilisateur ne peut pas se connecter'}
-                        </p>
-                      </div>
-                    </label>
-                    {formData.is_active ? (
-                      <BadgeCheck className="w-6 h-6 text-success ml-auto" />
-                    ) : (
-                      <AlertCircle className="w-6 h-6 text-error ml-auto" />
-                    )}
-                  </div>
-                </div>
-
-                {/* Section: Mot de passe */}
-                <div className="bg-gray-50/80 rounded-xl p-4 sm:p-5 border border-gray-100">
-                  <h3 className="text-sm font-semibold text-gray-700 flex items-center gap-2 mb-4">
-                    <Lock className="w-4 h-4 text-primary" /> 
-                    {isEditing ? 'Modifier le mot de passe' : 'Mot de passe'}
-                  </h3>
-                  {isEditing && (
-                    <p className="text-xs text-gray-400 mb-3">Laisser vide pour ne pas changer le mot de passe</p>
-                  )}
-                  <div className="space-y-4">
-                    <div className="form-control">
-                      <label className="label text-sm font-medium">Mot de passe</label>
-                      <div className="relative">
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          name="password"
-                          className={`input input-bordered w-full ${errors.password ? 'input-error' : ''}`}
-                          value={formData.password}
-                          onChange={handleChange}
-                          placeholder={isEditing ? 'Nouveau mot de passe' : 'Mot de passe'}
-                          required={!isEditing}
-                          minLength={8}
-                        />
-                        <button
-                          type="button"
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                          onClick={() => setShowPassword(!showPassword)}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                      {errors.password && (
-                        <span className="text-error text-xs mt-1">{errors.password}</span>
-                      )}
-                    </div>
-                    <div className="form-control">
-                      <label className="label text-sm font-medium">Confirmer le mot de passe</label>
-                      <div className="relative">
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          name="password_confirm"
-                          className={`input input-bordered w-full ${errors.password_confirm ? 'input-error' : ''}`}
-                          value={formData.password_confirm}
-                          onChange={handleChange}
-                          placeholder="Confirmer le mot de passe"
-                          required={!isEditing}
-                        />
-                        <button
-                          type="button"
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                          onClick={() => setShowPassword(!showPassword)}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                      {errors.password_confirm && (
-                        <span className="text-error text-xs mt-1">{errors.password_confirm}</span>
-                      )}
-                    </div>
-                    {!isEditing && (
-                      <div className="text-xs text-gray-400 bg-gray-100 p-2 rounded-lg">
-                        <Key className="w-3 h-3 inline mr-1" />
-                        Le mot de passe doit contenir au moins 8 caractères.
-                      </div>
-                    )}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* ============================================================
-                BOUTONS D'ACTION - PLEINE LARGEUR
-                ============================================================ */}
-            <div className="flex flex-wrap gap-3 pt-6 mt-6 border-t border-gray-200">
-              <button
-                type="button"
-                onClick={() => navigate('/utilisateurs')}
-                className="btn btn-ghost gap-2"
-              >
-                <X className="w-4 h-4" /> Annuler
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary gap-2 flex-1 sm:flex-none min-w-[200px]"
-                disabled={loading}
-              >
-                {loading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Save className="w-4 h-4" />
-                )}
-                {loading ? 'Enregistrement...' : isEditing ? 'Mettre à jour' : 'Créer l\'utilisateur'}
-              </button>
+            {/* ── SECTION 4 : Sécurité ── */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Sécurité</h2>
+                </div>
+                <div className="p-5 space-y-5">
+                  {estEdition && (
+                    <div className="alert alert-info py-2">
+                      <Info className="w-4 h-4" />
+                      <span className="text-xs">Laissez les champs vides pour conserver le mot de passe actuel</span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">
+                          Mot de passe {!estEdition && <span className="text-error">*</span>}
+                        </span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          name="password"
+                          className={`input input-bordered w-full pr-10 ${errors.password ? 'input-error' : ''}`}
+                          value={formData.password}
+                          onChange={handleChange}
+                          required={!estEdition}
+                          placeholder={estEdition ? 'Nouveau mot de passe' : 'Minimum 8 caractères'}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword(v => !v)}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 btn btn-ghost btn-xs btn-circle"
+                          tabIndex={-1}
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {errors.password && <span className="text-error text-xs mt-1">{errors.password}</span>}
+                      {passwordStrength && (
+                        <div className="flex items-center gap-2 mt-1">
+                          <div className="flex-1 h-1.5 bg-base-300 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full ${passwordStrength.color} transition-all`}
+                              style={{ width: `${passwordStrength.percent}%` }}
+                            />
+                          </div>
+                          <span className={`text-xs font-medium ${passwordStrength.text}`}>
+                            {passwordStrength.level}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">
+                          Confirmer {!estEdition && <span className="text-error">*</span>}
+                        </span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          name="password_confirm"
+                          className={`input input-bordered w-full pr-10 ${errors.password_confirm ? 'input-error' : ''}`}
+                          value={formData.password_confirm}
+                          onChange={handleChange}
+                          required={!estEdition}
+                          placeholder="Retapez le mot de passe"
+                        />
+                        {formData.password_confirm && formData.password === formData.password_confirm && (
+                          <Check className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-success" />
+                        )}
+                      </div>
+                      {errors.password_confirm && <span className="text-error text-xs mt-1">{errors.password_confirm}</span>}
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
-          </form>
+            {/* ── SECTION 5 : Statut ── */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <BadgeCheck className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Statut</h2>
+                </div>
+                <div className="p-5">
+                  <label className="label cursor-pointer justify-start gap-3 py-1">
+                    <input
+                      type="checkbox"
+                      name="is_active"
+                      className="toggle toggle-primary"
+                      checked={formData.is_active}
+                      onChange={handleChange}
+                    />
+                    <span className="label-text text-sm font-medium flex items-center gap-2">
+                      <Power className="w-4 h-4 text-primary" />
+                      {formData.is_active ? 'Compte actif' : 'Compte inactif'}
+                    </span>
+                  </label>
+                  <span className="text-xs text-base-content/40 mt-1 ml-1">
+                    {formData.is_active
+                      ? "L'utilisateur peut se connecter"
+                      : "L'utilisateur ne peut pas se connecter"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* ═══════════ COLONNE APERÇU (1/3) ═══════════ */}
+          <div className="lg:col-span-1 space-y-6">
+
+            {/* Carte aperçu */}
+            <div className="card bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/20 shadow-sm">
+              <div className="card-body">
+                <div className="flex items-center gap-2 mb-3">
+                  <Eye className="w-4 h-4 text-primary" />
+                  <h3 className="font-semibold text-sm">Aperçu</h3>
+                </div>
+                <div className="bg-base-100 rounded-xl p-4 border border-base-300">
+                  {/* Avatar + nom */}
+                  <div className="flex flex-col items-center mb-3">
+                    <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary to-primary/70 text-primary-content flex items-center justify-center text-2xl font-bold shadow-md mb-3">
+                      {initials}
+                    </div>
+                    <p className="font-bold text-sm text-center truncate w-full">
+                      {formData.first_name || formData.last_name
+                        ? `${formData.first_name} ${formData.last_name}`.trim()
+                        : 'Nouveau utilisateur'}
+                    </p>
+                    <p className="text-xs text-base-content/60 text-center truncate w-full mt-0.5">
+                      {formData.email || 'Aucun email'}
+                    </p>
+                    <span className={`badge ${formData.is_active ? 'badge-success' : 'badge-ghost'} badge-sm mt-2`}>
+                      {formData.is_active ? 'Actif' : 'Inactif'}
+                    </span>
+                  </div>
+
+                  <div className="divider my-3"></div>
+
+                  <div className="space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-base-content/60">Rôle :</span>
+                      <span className="font-medium flex items-center gap-1">
+                        <RoleIcon className={`w-3 h-3 ${roleInfo.color}`} />
+                        {roleInfo.label}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-base-content/60">Username :</span>
+                      <span className="font-mono truncate ml-2 max-w-[120px]">
+                        {formData.username || '—'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-base-content/60">Téléphone :</span>
+                      <span className="font-mono truncate ml-2 max-w-[120px]">
+                        {formData.phone_number || '—'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Info box */}
+            <div className="card bg-info/5 border border-info/20">
+              <div className="card-body p-4">
+                <div className="flex items-start gap-2">
+                  <Info className="w-4 h-4 text-info flex-shrink-0 mt-0.5" />
+                  <div className="text-xs">
+                    <p className="font-medium text-info mb-1">À savoir</p>
+                    <p className="text-base-content/70">
+                      L'<strong>email</strong> est l'identifiant unique de connexion.
+                      Le <strong>rôle</strong> détermine les permissions d'accès.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
+
+        {/* ═══════════ BARRE FIXE EN BAS (bouton Enregistrer) ═══════════ */}
+        <div className="fixed bottom-0 left-0 right-0 z-30 bg-base-100 border-t border-base-300 shadow-lg lg:pl-72">
+          <div className="flex items-center justify-end gap-3 px-6 py-3">
+            <button
+              type="button"
+              onClick={() => navigate('/utilisateurs')}
+              className="btn btn-ghost"
+              disabled={chargement}
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary gap-2 min-w-[160px]"
+              disabled={chargement}
+            >
+              {chargement ? (
+                <><Loader2 className="w-4 h-4 animate-spin" /> Enregistrement...</>
+              ) : (
+                <><Save className="w-4 h-4" /> {estEdition ? 'Enregistrer' : "Créer l'utilisateur"}</>
+              )}
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 };
-
-// ✅ Composant Info pour les notifications
-const Info = ({ className }) => (
-  <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-  </svg>
-);
 
 export default UtilisateurForm;

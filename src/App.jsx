@@ -249,11 +249,22 @@ function App() {
                 <Route path="/company-config" element={<EtablissementSettings />} />
                 <Route path="/clients-approval" element={<ClientsApproval />} />
 
-                {/* ==================== UTILISATEURS ==================== */}
-                <Route path="/utilisateurs" element={<Utilisateurs />} />
-                <Route path="/utilisateurs/ajouter" element={<UtilisateurForm />} />
-                <Route path="/utilisateurs/:id" element={<UtilisateurDetails />} />
-                <Route path="/utilisateurs/:id/modifier" element={<UtilisateurForm />} />
+                {/* ============================================================
+                    ⚠️ UTILISATEURS — ORDRE CRITIQUE
+                    Les routes FIXES doivent venir AVANT la route DYNAMIQUE
+                    /utilisateurs/:id (sinon "nouveau" ou "ajouter" est pris
+                    comme un ID et provoque GET /users/nouveau/ → 500).
+                    ============================================================ */}
+
+                {/* 1️⃣ Liste */}
+              {/* ==================== UTILISATEURS ==================== */}
+{/* ==================== UTILISATEURS ==================== */}
+{/* ⚠️ ORDRE CRITIQUE : routes FIXES AVANT la route dynamique :id */}
+<Route path="/utilisateurs" element={<Utilisateurs />} />
+<Route path="/utilisateurs/ajouter" element={<UtilisateurForm />} />
+<Route path="/utilisateurs/nouveau" element={<UtilisateurForm />} />
+<Route path="/utilisateurs/:id/modifier" element={<UtilisateurForm />} />
+<Route path="/utilisateurs/:id" element={<UtilisateurDetails />} />
 
                 {/* ==================== LIVRAISONS ==================== */}
                 <Route path="/client-deliveries" element={<ClientDeliveriesList />} />
@@ -301,7 +312,6 @@ function App() {
                 <Route path="/dashboard-finances" element={<DashboardFinancier />} />
 
                 {/* ==================== COMPTES ==================== */}
-                {/* ✅ Correction : Routes distinctes pour éviter les doublons */}
                 <Route path="/comptes-tresorerie" element={<CompteListe />} />
                 <Route path="/comptes-tresorerie/nouveau" element={<CompteForm />} />
                 <Route path="/comptes-tresorerie/:id" element={<CompteDetail />} />
@@ -326,14 +336,12 @@ function App() {
                 <Route path="/depenses/:id/modifier" element={<DepenseForm />} />
 
                 {/* ==================== CATÉGORIES ==================== */}
-                {/* ✅ Ordre : nouveau → :id/modifier → :id */}
                 <Route path="/categories" element={<Categories />} />
                 <Route path="/categories/nouveau" element={<CategoryForm />} />
                 <Route path="/categories/:id/modifier" element={<CategoryForm />} />
                 <Route path="/categories/:id" element={<CategoryDetails />} />
 
                 {/* ==================== PRODUITS ==================== */}
-                {/* ✅ Ordre : nouveau → :id/modifier → :id */}
                 <Route path="/produits" element={<ProductsList />} />
                 <Route path="/produits/nouveau" element={<ProductForm />} />
                 <Route path="/produits/:id/modifier" element={<ProductForm />} />
