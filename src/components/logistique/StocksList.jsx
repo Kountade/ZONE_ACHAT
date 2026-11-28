@@ -1,16 +1,22 @@
 // src/components/stock/StocksList.jsx
 // ============================================================
-// VERSION COMPLÈTE CORRIGÉE - Compatible pagination DRF
+// VERSION COMPLÈTE FINALE — Filtres serveur produit + variantes
+// ✅ Filtre produit (dropdown)
+// ✅ Filtre variantes (avec / sans / SKU)
+// ✅ Filtre entrepôt / statut / recherche debouncée (serveur)
+// ✅ Pagination DRF correcte (count serveur)
+// ✅ Cartes stats + badge Layers pour variantes
+// ✅ Vue liste + grille
 // ============================================================
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AxiosInstance from '../AxiosInstance';
 import {
   Package, Search, RefreshCw, X, CheckCircle, AlertCircle,
   Eye, Filter, ChevronLeft, ChevronRight, Grid3x3, List,
   AlertTriangle, Building2, TrendingUp, TrendingDown,
-  Boxes, Clock, Warehouse, Percent
+  Boxes, Warehouse, Layers, Tag
 } from 'lucide-react';
 
 // ============================================================
@@ -21,15 +27,12 @@ class ErrorBoundary extends React.Component {
     super(props);
     this.state = { hasError: false, error: null };
   }
-
   static getDerivedStateFromError(error) {
     return { hasError: true, error };
   }
-
   componentDidCatch(error, errorInfo) {
     console.error('❌ ErrorBoundary StocksList:', error, errorInfo);
   }
-
   render() {
     if (this.state.hasError) {
       return (
@@ -43,16 +46,10 @@ class ErrorBoundary extends React.Component {
               {this.state.error?.toString()}
             </pre>
             <div className="mt-6 flex gap-3">
-              <button
-                onClick={() => window.location.reload()}
-                className="btn btn-primary"
-              >
+              <button onClick={() => window.location.reload()} className="btn btn-primary">
                 Recharger
               </button>
-              <button
-                onClick={() => window.location.href = '/dashboard'}
-                className="btn btn-ghost"
-              >
+              <button onClick={() => window.location.href = '/dashboard'} className="btn btn-ghost">
                 Dashboard
               </button>
             </div>
@@ -75,16 +72,20 @@ const StocksListContent = () => {
   // ==========================================================
   const [stocks, setStocks] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [products, setProducts] = useState([]);           // ✅ NOUVEAU : liste produits
   const [loading, setLoading] = useState(true);
   const [totalStockValue, setTotalStockValue] = useState(0);
 
-  // Filtres
-  const [searchTerm, setSearchTerm] = useState('');
+  // Filtres serveur
+  const [searchTerm, setSearchTerm] = useState('');           // debounced → API
+  const [searchInput, setSearchInput] = useState('');         // valeur input
   const [warehouseFilter, setWarehouseFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [variantFilter, setVariantFilter] = useState('all');  // all | with | without
+  const [productFilter, setProductFilter] = useState('all');  // ✅ NOUVEAU
   const [showFilters, setShowFilters] = useState(false);
 
-  // Pagination
+  // Pagination DRF
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(20);
   const [totalCount, setTotalCount] = useState(0);
@@ -92,21 +93,16 @@ const StocksListContent = () => {
 
   // UI
   const [viewMode, setViewMode] = useState('list');
-  const [notification, setNotification] = useState({
-    show: false,
-    message: '',
-    type: 'success'
-  });
+  const [notification, setNotification] = useState({ show: false, message: '', type: 'success' });
   const [isFirstLoad, setIsFirstLoad] = useState(true);
 
-  // Stats
+  // Debounce
+  const debounceRef = useRef(null);
+
+  // Stats (chargées en une fois)
   const [stats, setStats] = useState({
-    total: 0,
-    lowStock: 0,
-    outOfStock: 0,
-    overStock: 0,
-    totalQuantity: 0,
-    totalValue: 0,
+    total: 0, lowStock: 0, outOfStock: 0, overStock: 0,
+    totalQuantity: 0, totalValue: 0, withVariants: 0,
   });
 
   // ==========================================================
@@ -119,7 +115,6 @@ const StocksListContent = () => {
     setTimeout(() => setNotification(prev => ({ ...prev, show: false })), 4000);
   }, []);
 
-  // ✅ NORMALISATION DES RÉPONSES
   const normalizeData = (data) => {
     if (Array.isArray(data)) return data;
     if (data && Array.isArray(data.results)) return data.results;
@@ -127,9 +122,7 @@ const StocksListContent = () => {
   };
 
   const getPaginatedInfo = (data) => {
-    if (Array.isArray(data)) {
-      return { results: data, count: data.length };
-    }
+    if (Array.isArray(data)) return { results: data, count: data.length };
     if (data && typeof data === 'object') {
       return {
         results: Array.isArray(data.results) ? data.results : [],
@@ -139,8 +132,12 @@ const StocksListContent = () => {
     return { results: [], count: 0 };
   };
 
+  const hasVariant = (stock) => !!(stock.variant || stock.variant_id || stock.variant_sku);
+  const getVariantId = (stock) =>
+    stock.variant_id || (typeof stock.variant === 'object' ? stock.variant?.id : stock.variant);
+
   // ==========================================================
-  // CHARGEMENT DES STOCKS (pagination serveur)
+  // CHARGEMENT DES STOCKS (filtres serveur)
   // ==========================================================
   const fetchStocks = useCallback(async (page = 1) => {
     setLoading(true);
@@ -156,30 +153,31 @@ const StocksListContent = () => {
       params.append('page', page);
       params.append('page_size', itemsPerPage);
 
-      if (warehouseFilter !== 'all') {
-        params.append('warehouse', warehouseFilter);
-      }
-      if (statusFilter === 'low_stock') {
-        params.append('low_stock', 'true');
-      }
+      if (warehouseFilter !== 'all') params.append('warehouse', warehouseFilter);
+      if (productFilter !== 'all') params.append('product', productFilter);   // ✅
+
+      if (statusFilter === 'low_stock') params.append('low_stock', 'true');
+      else if (statusFilter === 'out_of_stock') params.append('out_of_stock', 'true');
+      else if (statusFilter === 'over_stock') params.append('over_stock', 'true');
+
+      if (variantFilter === 'with') params.append('has_variant', 'true');     // ✅
+      else if (variantFilter === 'without') params.append('has_variant', 'false');
+
+      if (searchTerm.trim()) params.append('search', searchTerm.trim());      // ✅
 
       const url = `/stocks/?${params.toString()}`;
       console.log('🔍 fetchStocks:', url);
 
       const response = await AxiosInstance.get(url, {
-        headers: { 'Authorization': `Token ${token}` }
+        headers: { Authorization: `Token ${token}` },
       });
 
-      const data = response.data;
-      console.log('✅ Réponse API stocks:', data);
-
-      const { results, count } = getPaginatedInfo(data);
+      const { results, count } = getPaginatedInfo(response.data);
 
       setStocks(results);
       setTotalCount(count);
       setTotalPages(count > 0 ? Math.ceil(count / itemsPerPage) : 1);
       setIsFirstLoad(false);
-
     } catch (error) {
       console.error('❌ Erreur fetchStocks:', error);
       if (error.response?.status === 401) {
@@ -195,20 +193,19 @@ const StocksListContent = () => {
     } finally {
       setLoading(false);
     }
-  }, [warehouseFilter, statusFilter, itemsPerPage, navigate, showNotification]);
+  }, [warehouseFilter, productFilter, statusFilter, variantFilter, searchTerm,
+      itemsPerPage, navigate, showNotification]);
 
   // ==========================================================
-  // CHARGEMENT DES ENTREPÔTS
+  // CHARGEMENT ENTREPÔTS
   // ==========================================================
   const fetchWarehouses = useCallback(async () => {
     try {
       const token = getToken();
       if (!token) return;
-
-      const response = await AxiosInstance.get('/warehouses/', {
-        headers: { 'Authorization': `Token ${token}` }
+      const response = await AxiosInstance.get('/warehouses/?page_size=500', {
+        headers: { Authorization: `Token ${token}` },
       });
-
       const data = normalizeData(response.data);
       setWarehouses(data.filter(w => w.is_active));
     } catch (error) {
@@ -218,24 +215,47 @@ const StocksListContent = () => {
   }, []);
 
   // ==========================================================
-  // CHARGEMENT DES STATS (globales)
+  // ✅ CHARGEMENT PRODUITS (pour le filtre)
+  // ==========================================================
+  const fetchProducts = useCallback(async () => {
+    try {
+      const token = getToken();
+      if (!token) return;
+      const response = await AxiosInstance.get('/products/?page_size=5000', {
+        headers: { Authorization: `Token ${token}` },
+      });
+      const data = normalizeData(response.data);
+      setProducts(
+        data
+          .filter(p => p.status === 'active' || p.has_variants)
+          .map(p => ({
+            id: p.id,
+            name: p.name,
+            code: p.code,
+            has_variants: !!p.has_variants,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      );
+    } catch (error) {
+      console.error('❌ Erreur chargement produits:', error);
+      setProducts([]);
+    }
+  }, []);
+
+  // ==========================================================
+  // STATS GLOBALES (une seule requête large)
   // ==========================================================
   const fetchStats = useCallback(async () => {
     try {
       const token = getToken();
       if (!token) return;
-
-      const response = await AxiosInstance.get('/stocks/?page_size=1000', {
-        headers: { 'Authorization': `Token ${token}` }
+      const response = await AxiosInstance.get('/stocks/?page_size=5000', {
+        headers: { Authorization: `Token ${token}` },
       });
-
       const allStocks = normalizeData(response.data);
 
-      let totalQty = 0;
-      let lowStock = 0;
-      let outStock = 0;
-      let overStock = 0;
-      let totalValue = 0;
+      let totalQty = 0, lowStock = 0, outStock = 0, overStock = 0,
+          totalValue = 0, withVariants = 0;
 
       allStocks.forEach(s => {
         const qty = parseInt(s.quantity) || 0;
@@ -247,19 +267,16 @@ const StocksListContent = () => {
         else if (qty <= minStock) lowStock++;
         else if (maxStock > 0 && qty >= maxStock) overStock++;
 
+        if (hasVariant(s)) withVariants++;
         totalValue += qty * (parseFloat(s.product_purchase_price) || 0);
       });
 
       setStats({
         total: allStocks.length,
-        lowStock,
-        outOfStock: outStock,
-        overStock,
-        totalQuantity: totalQty,
-        totalValue,
+        lowStock, outOfStock: outStock, overStock,
+        totalQuantity: totalQty, totalValue, withVariants,
       });
       setTotalStockValue(totalValue);
-
     } catch (error) {
       console.error('❌ Erreur fetchStats:', error);
     }
@@ -270,15 +287,27 @@ const StocksListContent = () => {
   // ==========================================================
   useEffect(() => {
     fetchWarehouses();
+    fetchProducts();          // ✅
     fetchStats();
-  }, [fetchWarehouses, fetchStats]);
+  }, [fetchWarehouses, fetchProducts, fetchStats]);
 
+  // Debounce recherche → API
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      setSearchTerm(searchInput);
+    }, 400);
+    return () => clearTimeout(debounceRef.current);
+  }, [searchInput]);
+
+  // Reset page + refetch quand un filtre change (serveur)
   useEffect(() => {
     setCurrentPage(1);
     fetchStocks(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [warehouseFilter, statusFilter, itemsPerPage]);
+  }, [warehouseFilter, productFilter, statusFilter, variantFilter, searchTerm, itemsPerPage]);
 
+  // Changement de page
   useEffect(() => {
     if (currentPage > 1 || isFirstLoad === false) {
       fetchStocks(currentPage);
@@ -287,71 +316,30 @@ const StocksListContent = () => {
   }, [currentPage]);
 
   // ==========================================================
-  // FILTRES CLIENT (uniquement sur les stocks visibles)
+  // FILTRES CLIENT RÉSIDUELS (aucun — tout est serveur)
+  // On garde un tri local pour la stabilité visuelle
   // ==========================================================
-  const filteredStocks = stocks.filter(stock => {
-    const matchesSearch = !searchTerm ||
-      (stock.product_name?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
-      (stock.product_code?.toLowerCase() || '').includes(searchTerm.toLowerCase());
-
-    const matchesWarehouse = warehouseFilter === 'all' ||
-      stock.warehouse === parseInt(warehouseFilter);
-
-    return matchesSearch && matchesWarehouse;
-  });
-
-  // Tri par quantité décroissante
-  const sortedStocks = [...filteredStocks].sort((a, b) =>
-    (b.quantity || 0) - (a.quantity || 0)
-  );
-
-  // ==========================================================
-  // PAGINATION CLIENT (uniquement sur les résultats filtrés)
-  // ==========================================================
-  const totalFilteredPages = Math.ceil(sortedStocks.length / itemsPerPage);
-  const paginatedStocks = sortedStocks;  // ✅ Déjà paginé par le serveur
+  const sortedStocks = [...stocks].sort((a, b) => (b.quantity || 0) - (a.quantity || 0));
+  const paginatedStocks = sortedStocks;
 
   // ==========================================================
   // HELPERS
   // ==========================================================
   const getStockStatus = (stock) => {
-    if (stock.quantity === 0) {
-      return {
-        label: 'Rupture',
-        color: 'error',
-        icon: <AlertTriangle className="w-3 h-3" />
-      };
-    }
-    if (stock.is_low_stock) {
-      return {
-        label: 'Stock faible',
-        color: 'warning',
-        icon: <AlertCircle className="w-3 h-3" />
-      };
-    }
-    if (stock.is_over_stock) {
-      return {
-        label: 'Stock excessif',
-        color: 'info',
-        icon: <TrendingUp className="w-3 h-3" />
-      };
-    }
-    return {
-      label: 'Normal',
-      color: 'success',
-      icon: <CheckCircle className="w-3 h-3" />
-    };
+    if (stock.quantity === 0) return { label: 'Rupture', color: 'error', icon: <AlertTriangle className="w-3 h-3" /> };
+    if (stock.is_low_stock) return { label: 'Stock faible', color: 'warning', icon: <AlertCircle className="w-3 h-3" /> };
+    if (stock.is_over_stock) return { label: 'Stock excessif', color: 'info', icon: <TrendingUp className="w-3 h-3" /> };
+    return { label: 'Normal', color: 'success', icon: <CheckCircle className="w-3 h-3" /> };
   };
 
   const getWarehouseName = (warehouseId) => {
-    const warehouse = warehouses.find(w => w.id === warehouseId);
-    return warehouse ? warehouse.name : 'Entrepôt inconnu';
+    const w = warehouses.find(x => x.id === warehouseId);
+    return w ? w.name : 'Entrepôt inconnu';
   };
 
   const getStockProgress = (stock) => {
     if (stock.max_stock && stock.max_stock > 0) {
-      const percentage = (stock.quantity / stock.max_stock) * 100;
-      return Math.min(percentage, 100);
+      return Math.min((stock.quantity / stock.max_stock) * 100, 100);
     }
     return 0;
   };
@@ -369,22 +357,23 @@ const StocksListContent = () => {
 
   const resetFilters = () => {
     setWarehouseFilter('all');
+    setProductFilter('all');    // ✅
     setStatusFilter('all');
+    setVariantFilter('all');
+    setSearchInput('');
     setSearchTerm('');
     setCurrentPage(1);
   };
 
   // ==========================================================
-  // RENDU : CHARGEMENT
+  // RENDU : CHARGEMENT INITIAL
   // ==========================================================
   if (loading && isFirstLoad) {
     return (
       <div className="flex items-center justify-center min-h-[calc(100vh-200px)]">
         <div className="text-center space-y-4">
           <div className="loading loading-spinner loading-lg text-primary w-12 h-12"></div>
-          <p className="text-base font-semibold text-gray-500">
-            Chargement des stocks...
-          </p>
+          <p className="text-base font-semibold text-gray-500">Chargement des stocks...</p>
         </div>
       </div>
     );
@@ -400,17 +389,11 @@ const StocksListContent = () => {
         <div className="fixed top-20 right-4 z-50">
           <div className={`alert ${notification.type === 'success' ? 'alert-success' : 'alert-error'} shadow-xl rounded-xl`}>
             <div className="flex items-center gap-2">
-              {notification.type === 'success' ? (
-                <CheckCircle className="w-4 h-4" />
-              ) : (
-                <AlertCircle className="w-4 h-4" />
-              )}
+              {notification.type === 'success' ? <CheckCircle className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
               <span className="font-medium">{notification.message}</span>
             </div>
-            <button
-              className="btn btn-ghost btn-xs btn-circle"
-              onClick={() => setNotification(prev => ({ ...prev, show: false }))}
-            >
+            <button className="btn btn-ghost btn-xs btn-circle"
+              onClick={() => setNotification(prev => ({ ...prev, show: false }))}>
               <X className="w-3 h-3" />
             </button>
           </div>
@@ -425,15 +408,11 @@ const StocksListContent = () => {
               <div className="p-2 bg-primary/10 rounded-xl">
                 <Boxes className="w-7 h-7 text-primary" />
               </div>
-              <h1 className="text-2xl sm:text-3xl font-black text-primary">
-                Gestion des Stocks
-              </h1>
-              {loading && !isFirstLoad && (
-                <RefreshCw className="w-5 h-5 text-primary animate-spin ml-2" />
-              )}
+              <h1 className="text-2xl sm:text-3xl font-black text-primary">Gestion des Stocks</h1>
+              {loading && !isFirstLoad && <RefreshCw className="w-5 h-5 text-primary animate-spin ml-2" />}
             </div>
             <p className="text-sm text-gray-500 ml-1">
-              Suivez l'état des stocks par produit et entrepôt –{' '}
+              Suivez l'état des stocks par produit, variante et entrepôt –{' '}
               <span className="font-semibold text-gray-700">{totalCount}</span> référence(s)
             </p>
           </div>
@@ -443,8 +422,7 @@ const StocksListContent = () => {
               className="btn btn-sm sm:btn-md btn-outline gap-2"
               disabled={loading}
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              Actualiser
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Actualiser
             </button>
             <button
               onClick={() => navigate('/mouvements-stock')}
@@ -457,7 +435,7 @@ const StocksListContent = () => {
       </div>
 
       {/* Statistiques */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
         <div className="bg-white shadow-md rounded-xl p-3">
           <div className="flex items-center justify-between">
             <div>
@@ -470,10 +448,17 @@ const StocksListContent = () => {
         <div className="bg-white shadow-md rounded-xl p-3">
           <div className="flex items-center justify-between">
             <div>
+              <p className="text-xs text-gray-500">Avec variantes</p>
+              <p className="text-xl font-bold text-secondary">{stats.withVariants}</p>
+            </div>
+            <Layers className="w-8 h-8 text-secondary/20" />
+          </div>
+        </div>
+        <div className="bg-white shadow-md rounded-xl p-3">
+          <div className="flex items-center justify-between">
+            <div>
               <p className="text-xs text-gray-500">Quantité totale</p>
-              <p className="text-xl font-bold text-primary">
-                {stats.totalQuantity.toLocaleString('fr-FR')}
-              </p>
+              <p className="text-xl font-bold text-primary">{stats.totalQuantity.toLocaleString('fr-FR')}</p>
             </div>
             <Package className="w-8 h-8 text-primary/20" />
           </div>
@@ -482,9 +467,7 @@ const StocksListContent = () => {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs text-gray-500">Valeur totale</p>
-              <p className="text-xl font-bold text-primary">
-                {stats.totalValue.toLocaleString('fr-FR')} F
-              </p>
+              <p className="text-xl font-bold text-primary">{stats.totalValue.toLocaleString('fr-FR')} F</p>
             </div>
             <TrendingUp className="w-8 h-8 text-primary/20" />
           </div>
@@ -525,53 +508,68 @@ const StocksListContent = () => {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
             <input
               type="text"
-              placeholder="Rechercher par produit ou code..."
+              placeholder="Rechercher par produit, code, SKU variante, label variante..."
               className="input input-bordered w-full pl-9"
-              value={searchTerm}
-              onChange={(e) => {
-                setSearchTerm(e.target.value);
-                setCurrentPage(1);
-              }}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
             />
           </div>
           <button
             onClick={() => setShowFilters(!showFilters)}
             className="btn btn-outline btn-sm sm:hidden gap-2"
           >
-            <Filter className="w-4 h-4" />
-            {showFilters ? 'Masquer' : 'Filtres'}
+            <Filter className="w-4 h-4" /> {showFilters ? 'Masquer' : 'Filtres'}
           </button>
-          <div className={`${showFilters ? 'grid' : 'hidden'} sm:grid grid-cols-1 sm:grid-cols-3 gap-3`}>
+          <div className={`${showFilters ? 'grid' : 'hidden'} sm:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3`}>
+            {/* ✅ NOUVEAU : filtre produit */}
+            <select
+              className="select select-bordered w-full"
+              value={productFilter}
+              onChange={(e) => { setProductFilter(e.target.value); setCurrentPage(1); }}
+            >
+              <option value="all">Tous les produits</option>
+              {products.map(p => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.code}){p.has_variants ? ' • variantes' : ''}
+                </option>
+              ))}
+            </select>
+
             <select
               className="select select-bordered w-full"
               value={warehouseFilter}
-              onChange={(e) => {
-                setWarehouseFilter(e.target.value);
-                setCurrentPage(1);
-              }}
+              onChange={(e) => { setWarehouseFilter(e.target.value); setCurrentPage(1); }}
             >
               <option value="all">Tous les entrepôts</option>
               {warehouses.map(w => (
                 <option key={w.id} value={w.id}>{w.name}</option>
               ))}
             </select>
+
             <select
               className="select select-bordered w-full"
               value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setCurrentPage(1);
-              }}
+              onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
             >
               <option value="all">Tous les statuts</option>
               <option value="low_stock">Stock faible</option>
               <option value="out_of_stock">Rupture</option>
+              <option value="over_stock">Stock excessif</option>
             </select>
+
+            {/* ✅ Filtre variantes */}
+            <select
+              className="select select-bordered w-full"
+              value={variantFilter}
+              onChange={(e) => { setVariantFilter(e.target.value); setCurrentPage(1); }}
+            >
+              <option value="all">Toutes les variantes</option>
+              <option value="with">Avec variantes</option>
+              <option value="without">Sans variantes</option>
+            </select>
+
             <div className="flex gap-2">
-              <button
-                className="btn btn-outline gap-2 flex-1"
-                onClick={resetFilters}
-              >
+              <button className="btn btn-outline gap-2 flex-1" onClick={resetFilters}>
                 <RefreshCw className="w-4 h-4" /> Réinitialiser
               </button>
               <div className="join">
@@ -593,7 +591,7 @@ const StocksListContent = () => {
         </div>
       </div>
 
-      {/* Tableau des stocks */}
+      {/* Tableau / Grille */}
       <div className="bg-white rounded-xl shadow-xl overflow-hidden">
         {viewMode === 'list' && (
           <div className="overflow-x-auto">
@@ -601,6 +599,7 @@ const StocksListContent = () => {
               <thead className="bg-gray-50">
                 <tr>
                   <th className="py-3">Produit</th>
+                  <th className="py-3 hidden md:table-cell">Variante</th>
                   <th className="py-3 hidden md:table-cell">Entrepôt</th>
                   <th className="py-3 text-center">Stock actuel</th>
                   <th className="py-3 text-center hidden lg:table-cell">Occupation</th>
@@ -614,6 +613,7 @@ const StocksListContent = () => {
                   Array.from({ length: 5 }).map((_, i) => (
                     <tr key={`skeleton-${i}`} className="animate-pulse">
                       <td className="py-3"><div className="h-4 w-32 bg-gray-200 rounded"></div></td>
+                      <td className="py-3 hidden md:table-cell"><div className="h-4 w-20 bg-gray-200 rounded"></div></td>
                       <td className="py-3 hidden md:table-cell"><div className="h-4 w-24 bg-gray-200 rounded"></div></td>
                       <td className="py-3 text-center"><div className="h-4 w-12 bg-gray-200 rounded mx-auto"></div></td>
                       <td className="py-3 text-center hidden lg:table-cell"><div className="h-4 w-20 bg-gray-200 rounded mx-auto"></div></td>
@@ -624,13 +624,11 @@ const StocksListContent = () => {
                   ))
                 ) : paginatedStocks.length === 0 ? (
                   <tr>
-                    <td colSpan="7" className="text-center py-16">
+                    <td colSpan="8" className="text-center py-16">
                       <div className="flex flex-col items-center gap-3">
                         <Boxes className="w-16 h-16 text-gray-300" />
                         <p className="text-gray-500 font-medium">Aucun stock trouvé</p>
-                        <p className="text-sm text-gray-400">
-                          Ajustez vos filtres ou ajoutez des produits
-                        </p>
+                        <p className="text-sm text-gray-400">Ajustez vos filtres</p>
                       </div>
                     </td>
                   </tr>
@@ -638,26 +636,37 @@ const StocksListContent = () => {
                   paginatedStocks.map(stock => {
                     const status = getStockStatus(stock);
                     const progress = getStockProgress(stock);
+                    const isVariant = hasVariant(stock);
 
                     return (
-                      <tr
-                        key={`${stock.product}-${stock.warehouse}`}
-                        className="hover:bg-gray-50 transition-colors"
-                      >
+                      <tr key={stock.id} className="hover:bg-gray-50 transition-colors">
                         <td>
                           <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-                              <Package className="w-5 h-5 text-primary" />
+                            <div className={`w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 ${isVariant ? 'bg-secondary/10' : 'bg-primary/10'}`}>
+                              {isVariant
+                                ? <Layers className="w-5 h-5 text-secondary" />
+                                : <Package className="w-5 h-5 text-primary" />}
                             </div>
                             <div className="min-w-0">
-                              <p className="font-semibold truncate max-w-[200px]">
-                                {stock.product_name || 'N/A'}
-                              </p>
-                              <p className="text-xs text-gray-500">
-                                {stock.product_code || '-'}
-                              </p>
+                              <p className="font-semibold truncate max-w-[200px]">{stock.product_name || 'N/A'}</p>
+                              <p className="text-xs text-gray-500">{stock.product_code || '-'}</p>
                             </div>
                           </div>
+                        </td>
+                        <td className="hidden md:table-cell">
+                          {isVariant ? (
+                            <div className="flex flex-col gap-1">
+                              <span className="badge badge-secondary badge-sm gap-1">
+                                <Layers className="w-3 h-3" />
+                                {stock.variant_label || 'Variante'}
+                              </span>
+                              <span className="font-mono text-[10px] text-gray-500">
+                                {stock.variant_sku || `#${getVariantId(stock)}`}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-gray-400 italic">Sans variante</span>
+                          )}
                         </td>
                         <td className="hidden md:table-cell">
                           <div className="flex items-center gap-1">
@@ -670,8 +679,7 @@ const StocksListContent = () => {
                         <td className="text-center">
                           <span className={`font-bold text-lg ${
                             status.color === 'warning' ? 'text-warning' :
-                            status.color === 'error' ? 'text-error' :
-                            'text-success'
+                            status.color === 'error' ? 'text-error' : 'text-success'
                           }`}>
                             {stock.quantity || 0}
                           </span>
@@ -686,9 +694,7 @@ const StocksListContent = () => {
                                   style={{ width: `${Math.min(progress, 100)}%` }}
                                 />
                               </div>
-                              <span className="text-xs text-gray-500">
-                                {Math.round(progress)}%
-                              </span>
+                              <span className="text-xs text-gray-500">{Math.round(progress)}%</span>
                             </div>
                           ) : (
                             <span className="text-xs text-gray-400">N/A</span>
@@ -714,7 +720,7 @@ const StocksListContent = () => {
                               <Eye className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => navigate(`/mouvements-stock?product=${stock.product}`)}
+                              onClick={() => navigate(`/mouvements-stock?product=${stock.product}${isVariant ? `&variant=${getVariantId(stock)}` : ''}`)}
                               className="btn btn-ghost btn-sm btn-circle tooltip"
                               data-tip="Mouvements"
                             >
@@ -744,25 +750,24 @@ const StocksListContent = () => {
               paginatedStocks.map(stock => {
                 const status = getStockStatus(stock);
                 const progress = getStockProgress(stock);
+                const isVariant = hasVariant(stock);
 
                 return (
                   <div
-                    key={`${stock.product}-${stock.warehouse}`}
+                    key={stock.id}
                     className="bg-white shadow-md hover:shadow-xl transition-all duration-300 rounded-xl border border-gray-200 overflow-hidden"
                   >
                     <div className="p-4">
                       <div className="flex justify-between items-start">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center flex-shrink-0">
-                            <Package className="w-6 h-6 text-primary" />
+                          <div className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${isVariant ? 'bg-secondary/10' : 'bg-primary/10'}`}>
+                            {isVariant
+                              ? <Layers className="w-6 h-6 text-secondary" />
+                              : <Package className="w-6 h-6 text-primary" />}
                           </div>
                           <div className="min-w-0">
-                            <h3 className="font-semibold truncate">
-                              {stock.product_name || 'N/A'}
-                            </h3>
-                            <p className="text-xs text-gray-500">
-                              {stock.product_code || '-'}
-                            </p>
+                            <h3 className="font-semibold truncate">{stock.product_name || 'N/A'}</h3>
+                            <p className="text-xs text-gray-500">{stock.product_code || '-'}</p>
                           </div>
                         </div>
                         <span className={`badge badge-${status.color} gap-1 flex-shrink-0`}>
@@ -770,13 +775,26 @@ const StocksListContent = () => {
                         </span>
                       </div>
 
+                      {isVariant && (
+                        <div className="mt-2 p-2 bg-secondary/5 rounded-lg border border-secondary/20">
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <Layers className="w-3 h-3 text-secondary" />
+                            <span className="font-semibold text-secondary">
+                              {stock.variant_label || 'Variante'}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-gray-500 mt-0.5">
+                            {stock.variant_sku || `#${getVariantId(stock)}`}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="mt-4 space-y-2">
                         <div className="flex justify-between items-center">
                           <span className="text-sm text-gray-500">Stock actuel</span>
                           <span className={`font-bold text-xl ${
                             status.color === 'warning' ? 'text-warning' :
-                            status.color === 'error' ? 'text-error' :
-                            'text-success'
+                            status.color === 'error' ? 'text-error' : 'text-success'
                           }`}>
                             {stock.quantity || 0}
                             <span className="text-xs font-normal text-gray-400 ml-1">u</span>
@@ -809,27 +827,25 @@ const StocksListContent = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 text-sm">
-                          <Warehouse className="w-3 h-3 text-gray-400" />
-                          <span className="text-gray-600">
-                            {stock.warehouse_name || getWarehouseName(stock.warehouse)}
-                          </span>
+                        <div className="pt-2 border-t border-gray-100 flex items-center gap-1 text-xs text-gray-500">
+                          <Building2 className="w-3 h-3" />
+                          {stock.warehouse_name || getWarehouseName(stock.warehouse)}
                         </div>
-                      </div>
 
-                      <div className="flex justify-end gap-2 mt-4 pt-3 border-t">
-                        <button
-                          onClick={() => navigate(`/stocks/${stock.product}`)}
-                          className="btn btn-sm btn-ghost"
-                        >
-                          <Eye className="w-4 h-4 mr-1" /> Détails
-                        </button>
-                        <button
-                          onClick={() => navigate(`/mouvements-stock?product=${stock.product}`)}
-                          className="btn btn-sm btn-outline"
-                        >
-                          <TrendingUp className="w-4 h-4 mr-1" /> Mouvements
-                        </button>
+                        <div className="flex gap-2 pt-2">
+                          <button
+                            onClick={() => navigate(`/stocks/${stock.product}`)}
+                            className="btn btn-outline btn-sm flex-1 gap-1"
+                          >
+                            <Eye className="w-3 h-3" /> Détails
+                          </button>
+                          <button
+                            onClick={() => navigate(`/mouvements-stock?product=${stock.product}${isVariant ? `&variant=${getVariantId(stock)}` : ''}`)}
+                            className="btn btn-primary btn-sm flex-1 gap-1"
+                          >
+                            <TrendingUp className="w-3 h-3" /> Mouvements
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -839,61 +855,65 @@ const StocksListContent = () => {
           </div>
         )}
 
-        {/* ✅ Pagination serveur */}
-        {totalCount > 0 && (
-          <div className="px-6 py-4 border-t flex flex-col sm:flex-row items-center justify-between gap-4 bg-gray-50">
-            <div className="text-sm text-gray-500">
-              Affichage de {Math.min((currentPage - 1) * itemsPerPage + 1, totalCount)} à{' '}
-              {Math.min(currentPage * itemsPerPage, totalCount)} sur{' '}
-              <span className="font-medium">{totalCount.toLocaleString('fr-FR')}</span> références
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border-t border-gray-100">
+            <div className="flex items-center gap-2 text-sm text-gray-500">
+              <span>{(currentPage - 1) * itemsPerPage + 1}</span>
+              <span>–</span>
+              <span>{Math.min(currentPage * itemsPerPage, totalCount)}</span>
+              <span>sur</span>
+              <span className="font-semibold text-gray-700">{totalCount}</span>
             </div>
-            <div className="flex items-center gap-3">
+
+            <div className="flex items-center gap-2">
               <select
-                className="select select-bordered select-sm"
+                className="select select-bordered select-sm w-24"
                 value={itemsPerPage}
-                onChange={(e) => {
-                  setItemsPerPage(parseInt(e.target.value));
-                  setCurrentPage(1);
-                }}
+                onChange={(e) => { setItemsPerPage(parseInt(e.target.value)); setCurrentPage(1); }}
               >
-                <option value="10">10 lignes</option>
-                <option value="20">20 lignes</option>
-                <option value="50">50 lignes</option>
-                <option value="100">100 lignes</option>
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
               </select>
-              <div className="join">
-                <button
-                  className="join-item btn btn-sm"
-                  onClick={() => handlePageChange(1)}
-                  disabled={currentPage === 1 || loading}
-                >
-                  «
-                </button>
-                <button
-                  className="join-item btn btn-sm"
-                  onClick={() => handlePageChange(currentPage - 1)}
-                  disabled={currentPage === 1 || loading}
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <span className="join-item btn btn-sm btn-disabled">
-                  Page {currentPage} / {Math.max(totalPages, 1)}
-                </span>
-                <button
-                  className="join-item btn btn-sm"
-                  onClick={() => handlePageChange(currentPage + 1)}
-                  disabled={currentPage >= totalPages || loading}
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <button
-                  className="join-item btn btn-sm"
-                  onClick={() => handlePageChange(totalPages)}
-                  disabled={currentPage >= totalPages || loading}
-                >
-                  »
-                </button>
+
+              <button
+                className="btn btn-sm btn-ghost btn-circle"
+                onClick={() => handlePageChange(currentPage - 1)}
+                disabled={currentPage === 1 || loading}
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div className="flex items-center gap-1">
+                {Array.from({ length: Math.min(totalPages, 5) }).map((_, idx) => {
+                  let pageNum;
+                  if (totalPages <= 5) pageNum = idx + 1;
+                  else if (currentPage <= 3) pageNum = idx + 1;
+                  else if (currentPage >= totalPages - 2) pageNum = totalPages - 4 + idx;
+                  else pageNum = currentPage - 2 + idx;
+
+                  return (
+                    <button
+                      key={pageNum}
+                      onClick={() => handlePageChange(pageNum)}
+                      className={`btn btn-sm ${pageNum === currentPage ? 'btn-primary' : 'btn-ghost'}`}
+                      disabled={loading}
+                    >
+                      {pageNum}
+                    </button>
+                  );
+                })}
               </div>
+
+              <button
+                className="btn btn-sm btn-ghost btn-circle"
+                onClick={() => handlePageChange(currentPage + 1)}
+                disabled={currentPage === totalPages || loading}
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
           </div>
         )}
@@ -903,7 +923,7 @@ const StocksListContent = () => {
 };
 
 // ============================================================
-// WRAPPER avec ErrorBoundary
+// EXPORT AVEC ERROR BOUNDARY
 // ============================================================
 const StocksList = () => (
   <ErrorBoundary>

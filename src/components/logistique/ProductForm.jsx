@@ -1,13 +1,15 @@
 // src/components/stock/ProductForm.jsx
+// ============================================================
+// Version corrigée : création variantes FIABILISÉE
+// ============================================================
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Save, Loader2, AlertCircle, CheckCircle, Package,
-  Building2, DollarSign, Calendar, FileText, Info, Eye,
-  Box, RefreshCw, Barcode, Ruler, Tag, Boxes, Clock,
-  AlertTriangle, Timer, Star, TrendingUp, TrendingDown,
-  Settings, Calculator, XCircle, Layers, Repeat, Check,
-  Image as ImageIcon, Upload, Trash2, X, Plus, Sparkles, Minus
+  DollarSign, Calendar, Info, Eye, Box, RefreshCw, Barcode, Ruler,
+  Tag, Boxes, Clock, AlertTriangle, Timer, Star, TrendingUp, TrendingDown,
+  Settings, Calculator, Layers, Repeat, Check, Image as ImageIcon,
+  Upload, Trash2, X, Plus, Sparkles, Minus,
 } from 'lucide-react';
 import AxiosInstance from '../AxiosInstance';
 
@@ -17,7 +19,6 @@ const ProductForm = () => {
   const [searchParams] = useSearchParams();
 
   const estEdition = Boolean(id);
-  // ✅ NOUVEAU : mode "avec variantes" détecté depuis l'URL
   const withVariantsFromUrl = searchParams.get('with_variants') === 'true';
 
   const [chargement, setChargement] = useState(false);
@@ -29,7 +30,6 @@ const ProductForm = () => {
   const [categories, setCategories] = useState([]);
   const [units, setUnits] = useState([]);
 
-  // ✅ Gestion image principale + galerie
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState(null);
   const [imageActuelle, setImageActuelle] = useState(null);
@@ -39,15 +39,10 @@ const ProductForm = () => {
   const imageInputRef = useRef(null);
   const galerieInputRef = useRef(null);
 
-  // ============================================================
-  // ✅ NOUVEAU : ÉTAT VARIANTES
-  // ============================================================
   const [hasVariants, setHasVariants] = useState(withVariantsFromUrl);
-  // options : [{ name: 'Taille', values: ['S','M','L'] }, ...]
   const [options, setOptions] = useState([]);
-  // variantes : [{ sku, option_values: { 'Taille': 'S', 'Couleur': 'Rouge' }, purchase_price, selling_price, is_default }]
   const [variants, setVariants] = useState([]);
-  const [variantsExistantes, setVariantsExistantes] = useState([]); // en édition
+  const [variantsExistantes, setVariantsExistantes] = useState([]);
 
   const [formData, setFormData] = useState({
     code: '',
@@ -73,9 +68,6 @@ const ProductForm = () => {
     is_featured: false,
   });
 
-  // ============================================================
-  // CHARGEMENT INITIAL
-  // ============================================================
   useEffect(() => {
     const init = async () => {
       await Promise.all([chargerCategories(), chargerUnits()]);
@@ -83,6 +75,10 @@ const ProductForm = () => {
         await chargerProduit();
       } else {
         setChargementInitial(false);
+        // Si ?with_variants=true, initialiser une première option vide
+        if (withVariantsFromUrl && options.length === 0) {
+          setOptions([{ name: '', values: [] }]);
+        }
       }
     };
     init();
@@ -138,7 +134,6 @@ const ProductForm = () => {
         is_featured: d.is_featured || false,
       });
 
-      // ✅ Image existante
       if (d.image_url) {
         setImageActuelle(d.image_url);
         setImagePreview(d.image_url);
@@ -147,17 +142,14 @@ const ProductForm = () => {
         setImagePreview(d.image);
       }
 
-      // ✅ Galerie existante
       if (Array.isArray(d.gallery_urls)) {
         setGalerieExistante(d.gallery_urls);
       } else if (Array.isArray(d.gallery)) {
         setGalerieExistante(d.gallery);
       }
 
-      // ✅ NOUVEAU : charger les variantes existantes
       setHasVariants(!!d.has_variants);
       if (d.has_variants) {
-        // Options
         if (Array.isArray(d.options)) {
           setOptions(d.options.map(o => ({
             id: o.id,
@@ -165,7 +157,6 @@ const ProductForm = () => {
             values: Array.isArray(o.values) ? o.values.map(v => v.value) : []
           })));
         }
-        // Variantes
         if (Array.isArray(d.variants)) {
           setVariantsExistantes(d.variants);
         }
@@ -177,9 +168,6 @@ const ProductForm = () => {
     }
   };
 
-  // ============================================================
-  // HANDLERS
-  // ============================================================
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
     setFormData(prev => ({
@@ -189,11 +177,9 @@ const ProductForm = () => {
     if (errors[name]) setErrors(prev => ({ ...prev, [name]: '' }));
   };
 
-  // ✅ Image principale : sélection
   const handleImageSelect = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
     if (!file.type.startsWith('image/')) {
       setErreur("Le fichier sélectionné n'est pas une image");
       return;
@@ -202,7 +188,6 @@ const ProductForm = () => {
       setErreur("L'image ne doit pas dépasser 5 Mo");
       return;
     }
-
     setImageFile(file);
     setSupprimerImage(false);
     const reader = new FileReader();
@@ -221,15 +206,10 @@ const ProductForm = () => {
   const handleGalerieSelect = (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
-
     const nouvelles = files
       .filter(f => f.type.startsWith('image/'))
       .filter(f => f.size <= 5 * 1024 * 1024)
-      .map(file => ({
-        file,
-        preview: URL.createObjectURL(file),
-      }));
-
+      .map(file => ({ file, preview: URL.createObjectURL(file) }));
     setGalerieFiles(prev => [...prev, ...nouvelles]);
     if (galerieInputRef.current) galerieInputRef.current.value = '';
   };
@@ -249,8 +229,7 @@ const ProductForm = () => {
 
   const generateCode = () => {
     const prefix = formData.name ? formData.name.substring(0, 3).toUpperCase() : 'PRD';
-    const randomNum = Math.floor(Math.random() * 1000);
-    setFormData(prev => ({ ...prev, code: `${prefix}${randomNum}` }));
+    setFormData(prev => ({ ...prev, code: `${prefix}${Math.floor(Math.random() * 1000)}` }));
   };
 
   const generateBarcode = () => {
@@ -268,12 +247,11 @@ const ProductForm = () => {
   };
 
   // ============================================================
-  // ✅ HANDLERS VARIANTES
+  // VARIANTES
   // ============================================================
   const toggleHasVariants = (checked) => {
     setHasVariants(checked);
     if (checked && options.length === 0) {
-      // Créer une première option vide
       setOptions([{ name: '', values: [] }]);
     }
     if (!checked) {
@@ -282,13 +260,10 @@ const ProductForm = () => {
     }
   };
 
-  const addOption = () => {
-    setOptions(prev => [...prev, { name: '', values: [] }]);
-  };
+  const addOption = () => setOptions(prev => [...prev, { name: '', values: [] }]);
 
   const removeOption = (index) => {
     setOptions(prev => prev.filter((_, i) => i !== index));
-    // Régénérer les variantes
     setVariants([]);
   };
 
@@ -323,7 +298,7 @@ const ProductForm = () => {
     });
   };
 
-  // ✅ Génère le produit cartésien des options → liste de variantes
+  // ✅ CORRIGÉ : force hasVariants à true + log diagnostic
   const genererVariantes = () => {
     const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
     if (optionsValides.length === 0) {
@@ -331,7 +306,6 @@ const ProductForm = () => {
       return;
     }
 
-    // Produit cartésien
     const combinaisons = optionsValides.reduce((acc, opt) => {
       const next = [];
       acc.forEach(combo => {
@@ -342,13 +316,11 @@ const ProductForm = () => {
       return next;
     }, [{}]);
 
-    // Construire les variantes avec SKU auto
     const baseSku = (formData.code || 'PRD').toUpperCase();
     const nouvellesVariantes = combinaisons.map((combo, idx) => {
       const skuSuffix = Object.values(combo).join('-').toUpperCase().replace(/\s+/g, '');
-      const sku = `${baseSku}-${skuSuffix}`;
       return {
-        sku,
+        sku: `${baseSku}-${skuSuffix}`,
         option_values: combo,
         purchase_price: formData.purchase_price || '',
         selling_price: formData.selling_price || '',
@@ -360,6 +332,11 @@ const ProductForm = () => {
     });
 
     setVariants(nouvellesVariantes);
+    setHasVariants(true); // ✅ FORCER
+    setErreur(null);
+
+    console.log('✅ [ProductForm] Variantes générées:', nouvellesVariantes.length);
+    console.log('   Détail:', nouvellesVariantes);
   };
 
   const updateVariantField = (index, field, value) => {
@@ -384,16 +361,13 @@ const ProductForm = () => {
     if (!formData.purchase_price) newErrors.purchase_price = "Le prix d'achat est requis";
     if (!formData.selling_price) newErrors.selling_price = 'Le prix de vente est requis';
 
-    // ✅ Validation variantes
     if (hasVariants) {
       const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
       if (optionsValides.length === 0) {
         newErrors.variants = 'Définissez au moins une option avec des valeurs.';
+      } else if (!estEdition && variants.length === 0) {
+        newErrors.variants = 'Cliquez sur « Générer les variantes » avant de valider.';
       }
-      if (!estEdition && variants.length === 0) {
-        newErrors.variants = 'Générez au moins une variante.';
-      }
-      // SKU uniques
       const skus = variants.map(v => v.sku);
       if (new Set(skus).size !== skus.length) {
         newErrors.variants = 'Les SKU doivent être uniques.';
@@ -407,7 +381,7 @@ const ProductForm = () => {
   const marge = (Number(formData.selling_price || 0) - Number(formData.purchase_price || 0));
 
   // ============================================================
-  // ✅ SUBMIT
+  // SUBMIT
   // ============================================================
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -421,9 +395,10 @@ const ProductForm = () => {
     setSucces(false);
 
     try {
-      // ✅ CAS 1 : CRÉATION avec variantes → endpoint dédié
+      // ===== CAS 1 : CRÉATION avec variantes =====
       if (!estEdition && hasVariants) {
         const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
+
         const productPayload = {
           code: formData.code,
           barcode: formData.barcode || null,
@@ -465,22 +440,31 @@ const ProductForm = () => {
           })),
         };
 
-        await AxiosInstance.post('/products/create-with-variants/', payload);
+        console.log('🚀 [ProductForm] Payload create-with-variants:', payload);
+        console.log(`   Options: ${payload.options.length}`);
+        console.log(`   Variants: ${payload.variants.length}`);
 
-        // ✅ Upload image si présente (sur le produit créé)
-        if (imageFile) {
+        const res = await AxiosInstance.post('/products/create-with-variants/', payload);
+
+        console.log('✅ [ProductForm] Réponse:', res.data);
+        console.log(`   product_id: ${res.data.product_id}`);
+        console.log(`   variants_count: ${res.data.variants_count}`);
+
+        if (res.data.variants_count === 0) {
+          throw new Error('Le serveur n\'a créé aucune variante. Vérifiez les logs backend.');
+        }
+
+        // Upload image après création
+        if (imageFile && res.data.product_id) {
           try {
-            const res = await AxiosInstance.get(`/products/?search=${encodeURIComponent(formData.code)}&page_size=1`);
-            const created = (res.data.results || res.data)?.[0];
-            if (created?.id) {
-              const fd = new FormData();
-              fd.append('image', imageFile);
-              await AxiosInstance.patch(`/products/${created.id}/`, fd, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-              });
-            }
+            const fd = new FormData();
+            fd.append('image', imageFile);
+            await AxiosInstance.patch(`/products/${res.data.product_id}/`, fd, {
+              headers: { 'Content-Type': 'multipart/form-data' }
+            });
+            console.log('✅ [ProductForm] Image uploadée');
           } catch (uploadErr) {
-            console.warn('Upload image post-création échoué :', uploadErr);
+            console.warn('⚠️ Upload image échoué:', uploadErr);
           }
         }
 
@@ -489,7 +473,7 @@ const ProductForm = () => {
         return;
       }
 
-      // ✅ CAS 2 : CRÉATION ou ÉDITION simple (sans variantes)
+      // ===== CAS 2 : CRÉATION ou ÉDITION simple =====
       const dataToSend = { ...formData };
       dataToSend.has_variants = hasVariants;
 
@@ -554,7 +538,7 @@ const ProductForm = () => {
         productId = created.data?.id;
       }
 
-      // ✅ ÉDITION : ajouter les nouvelles variantes une par une
+      // ÉDITION : ajouter nouvelles variantes
       if (estEdition && hasVariants && variants.length > 0 && productId) {
         for (const v of variants) {
           try {
@@ -566,7 +550,7 @@ const ProductForm = () => {
               wholesale_price: v.wholesale_price || null,
               promo_price: v.promo_price || null,
               is_default: v.is_default,
-              option_value_ids: [], // le backend acceptera les valeurs texte libre
+              option_value_ids: [],
             });
           } catch (variantErr) {
             console.warn(`Ajout variante ${v.sku} échoué :`, variantErr);
@@ -577,11 +561,13 @@ const ProductForm = () => {
       setSucces(true);
       setTimeout(() => navigate('/produits'), 1200);
     } catch (err) {
-      console.error('Erreur submit:', err.response?.data || err);
+      console.error('❌ [ProductForm] Erreur submit:', err.response?.data || err);
       if (err.response?.data) {
         setErrors(err.response.data);
         const errorList = Object.values(err.response.data).flat();
         setErreur(errorList.join(', '));
+      } else if (err.message) {
+        setErreur(err.message);
       } else {
         setErreur("Erreur lors de l'enregistrement");
       }
@@ -590,18 +576,12 @@ const ProductForm = () => {
     }
   };
 
-  // ============================================================
-  // UTILS
-  // ============================================================
   const formaterMontant = (m) =>
     new Intl.NumberFormat('fr-FR').format(Math.round(Number(m || 0))) + ' CFA';
 
   const categorieSelectionnee = categories.find(c => String(c.id) === String(formData.category));
   const uniteSelectionnee = units.find(u => String(u.id) === String(formData.unit));
 
-  // ============================================================
-  // LOADING
-  // ============================================================
   if (chargementInitial) {
     return (
       <div className="flex items-center justify-center py-20 w-full">
@@ -655,14 +635,19 @@ const ProductForm = () => {
         <div className="w-full alert alert-error rounded-none py-2">
           <AlertCircle className="w-5 h-5" />
           <span>{erreur}</span>
+          <button
+            className="btn btn-ghost btn-xs btn-circle ml-auto"
+            onClick={() => setErreur(null)}
+          >
+            <X className="w-3 h-3" />
+          </button>
         </div>
       )}
 
       <form onSubmit={handleSubmit}>
         <div className="w-full grid grid-cols-1 lg:grid-cols-3 gap-6 p-6">
-          {/* COLONNE PRINCIPALE (2/3) */}
           <div className="lg:col-span-2 space-y-6">
-            {/* SECTION 1 : Informations générales */}
+            {/* SECTION 1 : Infos générales */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -732,7 +717,6 @@ const ProductForm = () => {
                           type="button"
                           onClick={generateCode}
                           className="btn btn-outline join-item gap-1"
-                          title="Générer automatiquement"
                         >
                           <RefreshCw className="w-4 h-4" />
                           <span className="hidden sm:inline">Auto</span>
@@ -751,7 +735,7 @@ const ProductForm = () => {
                         <input
                           type="text"
                           name="barcode"
-                          className={`input input-bordered join-item flex-1 font-mono ${errors.barcode ? 'input-error' : ''}`}
+                          className="input input-bordered join-item flex-1 font-mono"
                           value={formData.barcode}
                           onChange={handleChange}
                           maxLength="13"
@@ -761,13 +745,11 @@ const ProductForm = () => {
                           type="button"
                           onClick={generateBarcode}
                           className="btn btn-outline join-item gap-1"
-                          title="Générer un EAN-13 valide"
                         >
                           <RefreshCw className="w-4 h-4" />
                           <span className="hidden sm:inline">Auto</span>
                         </button>
                       </div>
-                      {errors.barcode && <span className="text-error text-xs mt-1">{errors.barcode}</span>}
                     </div>
                   </div>
 
@@ -821,14 +803,14 @@ const ProductForm = () => {
                       value={formData.description}
                       onChange={handleChange}
                       rows="3"
-                      placeholder="Description détaillée du produit..."
+                      placeholder="Description détaillée..."
                     ></textarea>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* ✅ NOUVELLE SECTION : VARIANTES */}
+            {/* SECTION 2 : Variantes */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center justify-between">
@@ -850,7 +832,6 @@ const ProductForm = () => {
 
                 {hasVariants && (
                   <div className="p-5 space-y-5">
-                    {/* Options */}
                     <div>
                       <div className="flex items-center justify-between mb-3">
                         <h3 className="font-semibold text-sm flex items-center gap-2">
@@ -878,7 +859,7 @@ const ProductForm = () => {
                             <div className="flex items-center gap-2 mb-2">
                               <input
                                 type="text"
-                                placeholder="Nom de l'option (ex: Taille)"
+                                placeholder="Nom (ex: Taille)"
                                 value={opt.name}
                                 onChange={(e) => updateOptionName(optIndex, e.target.value)}
                                 className="input input-bordered input-sm flex-1"
@@ -893,10 +874,7 @@ const ProductForm = () => {
                             </div>
                             <div className="flex flex-wrap gap-1.5 mb-2">
                               {opt.values.map((val, valIndex) => (
-                                <span
-                                  key={valIndex}
-                                  className="badge badge-primary gap-1"
-                                >
+                                <span key={valIndex} className="badge badge-primary gap-1">
                                   {val}
                                   <button
                                     type="button"
@@ -928,7 +906,6 @@ const ProductForm = () => {
                       )}
                     </div>
 
-                    {/* Tableau des variantes générées */}
                     {(variants.length > 0 || variantsExistantes.length > 0) && (
                       <div className="pt-4 border-t border-base-200">
                         <h3 className="font-semibold text-sm mb-3 flex items-center gap-2">
@@ -936,7 +913,6 @@ const ProductForm = () => {
                           Variantes ({variants.length > 0 ? variants.length : variantsExistantes.length})
                         </h3>
 
-                        {/* Variantes existantes (édition) — lecture seule */}
                         {estEdition && variantsExistantes.length > 0 && (
                           <div className="overflow-x-auto mb-3">
                             <table className="table table-sm">
@@ -964,7 +940,6 @@ const ProductForm = () => {
                           </div>
                         )}
 
-                        {/* Nouvelles variantes (création ou ajout) */}
                         {variants.length > 0 && (
                           <div className="overflow-x-auto">
                             <table className="table table-sm">
@@ -1004,7 +979,7 @@ const ProductForm = () => {
                                         value={v.purchase_price}
                                         onChange={(e) => updateVariantField(index, 'purchase_price', e.target.value)}
                                         className="input input-bordered input-xs font-mono w-20"
-                                        placeholder="0"
+                                        placeholder={formData.purchase_price || '0'}
                                       />
                                     </td>
                                     <td>
@@ -1013,7 +988,7 @@ const ProductForm = () => {
                                         value={v.selling_price}
                                         onChange={(e) => updateVariantField(index, 'selling_price', e.target.value)}
                                         className="input input-bordered input-xs font-mono w-20"
-                                        placeholder="0"
+                                        placeholder={formData.selling_price || '0'}
                                       />
                                     </td>
                                     <td>
@@ -1062,8 +1037,7 @@ const ProductForm = () => {
                     <div className="alert alert-info py-2">
                       <Info className="w-4 h-4" />
                       <span className="text-xs">
-                        Ce produit n'a pas de variantes. Activez les variantes pour gérer
-                        différentes tailles, couleurs, modèles, etc.
+                        Ce produit n'a pas de variantes. Activez pour gérer tailles, couleurs, etc.
                       </span>
                     </div>
                   </div>
@@ -1071,147 +1045,7 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* SECTION IMAGE */}
-            <div className="card bg-base-100 shadow-sm border border-base-300">
-              <div className="card-body p-0">
-                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
-                  <ImageIcon className="w-4 h-4 text-primary" />
-                  <h2 className="font-semibold text-sm">Image du produit</h2>
-                </div>
-                <div className="p-5 space-y-5">
-                  <div>
-                    <label className="label py-0 pb-1.5">
-                      <span className="label-text text-sm font-medium">Image principale</span>
-                    </label>
-                    {imagePreview ? (
-                      <div className="relative inline-block">
-                        <img
-                          src={imagePreview}
-                          alt="Aperçu"
-                          className="w-48 h-48 object-cover rounded-lg border border-base-300 shadow-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleImageRemove}
-                          className="btn btn-error btn-xs btn-circle absolute -top-2 -right-2 shadow"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ) : (
-                      <label
-                        htmlFor="image-input"
-                        className="flex flex-col items-center justify-center w-full h-48 border-2 border-dashed border-base-300 rounded-lg cursor-pointer hover:border-primary hover:bg-primary/5 transition-colors"
-                      >
-                        <Upload className="w-10 h-10 text-base-content/40 mb-2" />
-                        <span className="text-sm font-medium text-base-content/70">
-                          Cliquez pour choisir une image
-                        </span>
-                        <span className="text-xs text-base-content/40 mt-1">
-                          JPG, PNG, WEBP — max 5 Mo
-                        </span>
-                      </label>
-                    )}
-                    <input
-                      ref={imageInputRef}
-                      id="image-input"
-                      type="file"
-                      accept="image/*"
-                      onChange={handleImageSelect}
-                      className="hidden"
-                    />
-                    <div className="flex gap-2 mt-3">
-                      <button
-                        type="button"
-                        onClick={() => imageInputRef.current?.click()}
-                        className="btn btn-sm btn-outline gap-1"
-                      >
-                        <Upload className="w-3 h-3" />
-                        {imagePreview ? 'Remplacer' : 'Choisir une image'}
-                      </button>
-                      {imagePreview && (
-                        <button
-                          type="button"
-                          onClick={handleImageRemove}
-                          className="btn btn-sm btn-ghost text-error gap-1"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          Supprimer
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="pt-4 border-t border-base-200">
-                    <label className="label py-0 pb-1.5">
-                      <span className="label-text text-sm font-medium flex items-center gap-2">
-                        <Layers className="w-3 h-3" />
-                        Galerie (optionnel)
-                      </span>
-                    </label>
-                    {galerieExistante.length > 0 && (
-                      <div className="mb-3">
-                        <p className="text-xs text-base-content/50 mb-2">Images enregistrées :</p>
-                        <div className="flex flex-wrap gap-3">
-                          {galerieExistante.map((url, index) => (
-                            <div key={`exist-${index}`} className="relative">
-                              <img
-                                src={url}
-                                alt={`Existante ${index + 1}`}
-                                className="w-20 h-20 object-cover rounded-lg border border-base-300"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleGalerieExistanteRemove(url)}
-                                className="btn btn-error btn-xs btn-circle absolute -top-1.5 -right-1.5"
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    <div className="flex flex-wrap gap-3">
-                      {galerieFiles.map((g, index) => (
-                        <div key={`new-${index}`} className="relative">
-                          <img
-                            src={g.preview}
-                            alt={`Nouvelle ${index + 1}`}
-                            className="w-20 h-20 object-cover rounded-lg border border-base-300 ring-2 ring-primary/30"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleGalerieRemove(index)}
-                            className="btn btn-error btn-xs btn-circle absolute -top-1.5 -right-1.5"
-                          >
-                            <X className="w-2.5 h-2.5" />
-                          </button>
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => galerieInputRef.current?.click()}
-                        className="w-20 h-20 border-2 border-dashed border-base-300 rounded-lg flex flex-col items-center justify-center hover:border-primary hover:bg-primary/5 transition-colors"
-                      >
-                        <Upload className="w-5 h-5 text-base-content/40" />
-                        <span className="text-[10px] text-base-content/50 mt-0.5">Ajouter</span>
-                      </button>
-                    </div>
-                    <input
-                      ref={galerieInputRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={handleGalerieSelect}
-                      className="hidden"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* SECTION 2 : Prix */}
+            {/* SECTION 3 : Prix */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -1338,7 +1172,7 @@ const ProductForm = () => {
                         <>
                           <TrendingDown className="w-4 h-4" />
                           <span className="text-xs">
-                            Marge négative : <strong>{formaterMontant(marge)}</strong> (perte par unité)
+                            Marge négative : <strong>{formaterMontant(marge)}</strong>
                           </span>
                         </>
                       )}
@@ -1348,7 +1182,7 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* SECTION 3 : Seuils de stock */}
+            {/* SECTION 4 : Seuils */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -1426,7 +1260,7 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* SECTION 4 : Expiration */}
+            {/* SECTION 5 : Expiration */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -1455,7 +1289,7 @@ const ProductForm = () => {
                       <div className="form-control w-full">
                         <label className="label py-0 pb-1.5">
                           <span className="label-text text-sm font-medium">
-                            <Calendar className="w-3 h-3 mr-1 inline" /> Durée de conservation (jours)
+                            <Calendar className="w-3 h-3 mr-1 inline" /> Durée conservation (jours)
                           </span>
                         </label>
                         <input
@@ -1465,7 +1299,7 @@ const ProductForm = () => {
                           value={formData.shelf_life_days}
                           onChange={handleChange}
                           min="0"
-                          placeholder="Ex : 365"
+                          placeholder="365"
                         />
                       </div>
                       <div className="form-control w-full">
@@ -1490,7 +1324,115 @@ const ProductForm = () => {
               </div>
             </div>
 
-            {/* SECTION 5 : Statut */}
+            {/* SECTION 6 : Image */}
+            <div className="card bg-base-100 shadow-sm border border-base-300">
+              <div className="card-body p-0">
+                <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-primary" />
+                  <h2 className="font-semibold text-sm">Image du produit</h2>
+                </div>
+                <div className="p-5">
+                  {imagePreview ? (
+                    <div className="relative inline-block">
+                      <img
+                        src={imagePreview}
+                        alt="Aperçu"
+                        className="w-48 h-48 object-cover rounded-lg border border-base-300 shadow-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleImageRemove}
+                        className="btn btn-error btn-xs btn-circle absolute -top-2 -right-2 shadow"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <label
+                      htmlFor="image-input"
+                      className="flex flex-col items-center justify-center w-full h-48 border-2 border-dashed border-base-300 rounded-lg cursor-pointer hover:border-primary hover:bg-primary/5 transition-colors"
+                    >
+                      <Upload className="w-10 h-10 text-base-content/40 mb-2" />
+                      <span className="text-sm font-medium text-base-content/70">
+                        Cliquez pour choisir une image
+                      </span>
+                      <span className="text-xs text-base-content/40 mt-1">
+                        JPG, PNG, WEBP — max 5 Mo
+                      </span>
+                    </label>
+                  )}
+                  <input
+                    ref={imageInputRef}
+                    id="image-input"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageSelect}
+                    className="hidden"
+                  />
+                  <div className="flex gap-2 mt-3">
+                    <button
+                      type="button"
+                      onClick={() => imageInputRef.current?.click()}
+                      className="btn btn-sm btn-outline gap-1"
+                    >
+                      <Upload className="w-3 h-3" />
+                      {imagePreview ? 'Remplacer' : 'Choisir'}
+                    </button>
+                  </div>
+
+                  <div className="pt-4 border-t border-base-200 mt-4">
+                    <label className="label py-0 pb-1.5">
+                      <span className="label-text text-sm font-medium flex items-center gap-2">
+                        <Layers className="w-3 h-3" /> Galerie (optionnel)
+                      </span>
+                    </label>
+                    {galerieExistante.length > 0 && (
+                      <div className="mb-3">
+                        <p className="text-xs text-base-content/50 mb-2">Images enregistrées :</p>
+                        <div className="flex flex-wrap gap-3">
+                          {galerieExistante.map((url, index) => (
+                            <div key={`exist-${index}`} className="relative">
+                              <img src={url} alt={`Exist ${index}`} className="w-20 h-20 object-cover rounded-lg border border-base-300" />
+                              <button type="button" onClick={() => handleGalerieExistanteRemove(url)} className="btn btn-error btn-xs btn-circle absolute -top-1.5 -right-1.5">
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-3">
+                      {galerieFiles.map((g, index) => (
+                        <div key={`new-${index}`} className="relative">
+                          <img src={g.preview} alt={`New ${index}`} className="w-20 h-20 object-cover rounded-lg border border-base-300 ring-2 ring-primary/30" />
+                          <button type="button" onClick={() => handleGalerieRemove(index)} className="btn btn-error btn-xs btn-circle absolute -top-1.5 -right-1.5">
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => galerieInputRef.current?.click()}
+                        className="w-20 h-20 border-2 border-dashed border-base-300 rounded-lg flex flex-col items-center justify-center hover:border-primary"
+                      >
+                        <Upload className="w-5 h-5 text-base-content/40" />
+                        <span className="text-[10px] text-base-content/50 mt-0.5">Ajouter</span>
+                      </button>
+                    </div>
+                    <input
+                      ref={galerieInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={handleGalerieSelect}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* SECTION 7 : Statut */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
@@ -1510,8 +1452,8 @@ const ProductForm = () => {
                       value={formData.status}
                       onChange={handleChange}
                     >
-                      <option value="active">Actif — Visible dans le catalogue</option>
-                      <option value="inactive">Inactif — Masqué du catalogue</option>
+                      <option value="active">Actif — Visible</option>
+                      <option value="inactive">Inactif — Masqué</option>
                     </select>
                   </div>
                   <div className="form-control w-full">
@@ -1525,7 +1467,7 @@ const ProductForm = () => {
                       />
                       <span className="label-text text-sm font-medium flex items-center gap-2">
                         <Star className="w-4 h-4 text-warning" />
-                        Produit vedette (mis en avant)
+                        Produit vedette
                       </span>
                     </label>
                   </div>
@@ -1534,7 +1476,7 @@ const ProductForm = () => {
             </div>
           </div>
 
-          {/* COLONNE APERÇU */}
+          {/* APERÇU */}
           <div className="lg:col-span-1 space-y-6">
             <div className="card bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/20 shadow-sm">
               <div className="card-body">
@@ -1545,11 +1487,7 @@ const ProductForm = () => {
                 <div className="bg-base-100 rounded-xl p-4 border border-base-300">
                   <div className="flex items-center gap-3 mb-3">
                     {imagePreview ? (
-                      <img
-                        src={imagePreview}
-                        alt="Aperçu produit"
-                        className="w-12 h-12 rounded-lg object-cover border border-base-300 flex-shrink-0"
-                      />
+                      <img src={imagePreview} alt="Aperçu" className="w-12 h-12 rounded-lg object-cover border border-base-300 flex-shrink-0" />
                     ) : (
                       <div className="w-12 h-12 rounded-lg bg-primary/20 flex items-center justify-center flex-shrink-0">
                         <Package className="w-6 h-6 text-primary" />
@@ -1574,39 +1512,19 @@ const ProductForm = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-base-content/60">Unité :</span>
-                      <span className="font-medium">
-                        {uniteSelectionnee?.symbol || '—'}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-base-content/60">Code-barres :</span>
-                      <span className="font-mono text-[10px] truncate ml-2 max-w-[140px]">
-                        {formData.barcode || '—'}
-                      </span>
+                      <span className="font-medium">{uniteSelectionnee?.symbol || '—'}</span>
                     </div>
                   </div>
                   <div className="divider my-3"></div>
                   <div className="space-y-2 text-xs">
                     <div className="flex justify-between">
                       <span className="text-base-content/60">Achat :</span>
-                      <span className="font-mono">
-                        {formaterMontant(formData.purchase_price)}
-                      </span>
+                      <span className="font-mono">{formaterMontant(formData.purchase_price)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-base-content/60">Vente :</span>
-                      <span className="font-mono font-bold text-success">
-                        {formaterMontant(formData.selling_price)}
-                      </span>
+                      <span className="font-mono font-bold text-success">{formaterMontant(formData.selling_price)}</span>
                     </div>
-                    {formData.promo_price && (
-                      <div className="flex justify-between">
-                        <span className="text-base-content/60">Promo :</span>
-                        <span className="font-mono text-warning">
-                          {formaterMontant(formData.promo_price)}
-                        </span>
-                      </div>
-                    )}
                   </div>
 
                   {hasVariants && (
@@ -1622,19 +1540,6 @@ const ProductForm = () => {
                     </>
                   )}
 
-                  {formData.has_expiry && (
-                    <>
-                      <div className="divider my-3"></div>
-                      <div className="flex items-center gap-2 text-xs">
-                        <Timer className="w-3 h-3 text-primary" />
-                        <span className="text-base-content/60">Conservation :</span>
-                        <span className="font-mono font-bold">
-                          {formData.shelf_life_days || '?'} j
-                        </span>
-                      </div>
-                    </>
-                  )}
-
                   <div className="divider my-3"></div>
                   <div className="flex items-center justify-between">
                     <span className="text-xs text-base-content/60">Statut :</span>
@@ -1642,12 +1547,6 @@ const ProductForm = () => {
                       {formData.status === 'active' ? 'Actif' : 'Inactif'}
                     </span>
                   </div>
-                  {formData.is_featured && (
-                    <div className="flex items-center gap-1 mt-2 text-warning text-xs">
-                      <Star className="w-3 h-3 fill-current" />
-                      <span className="font-medium">Produit vedette</span>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>
@@ -1660,8 +1559,7 @@ const ProductForm = () => {
                     <p className="font-medium text-info mb-1">À savoir</p>
                     <p className="text-base-content/70">
                       Le <strong>code-barres EAN-13</strong> est généré automatiquement avec
-                      une clé de contrôle valide. Le <strong>stock actuel</strong> est calculé
-                      à partir des lots (FIFO).
+                      une clé de contrôle valide.
                       {hasVariants && (
                         <> Les <strong>variantes</strong> ont chacune leur propre stock.</>
                       )}
@@ -1670,33 +1568,6 @@ const ProductForm = () => {
                 </div>
               </div>
             </div>
-
-            {formData.purchase_price && formData.selling_price && (
-              <div className={`card border ${marge >= 0 ? 'bg-success/5 border-success/20' : 'bg-error/5 border-error/20'}`}>
-                <div className="card-body p-4">
-                  <div className="flex items-start gap-2">
-                    {marge >= 0 ? (
-                      <TrendingUp className="w-4 h-4 text-success flex-shrink-0 mt-0.5" />
-                    ) : (
-                      <TrendingDown className="w-4 h-4 text-error flex-shrink-0 mt-0.5" />
-                    )}
-                    <div className="text-xs">
-                      <p className={`font-medium mb-1 ${marge >= 0 ? 'text-success' : 'text-error'}`}>
-                        {marge >= 0 ? 'Marge bénéficiaire' : 'Marge négative'}
-                      </p>
-                      <p className="text-base-content/70 font-mono text-base font-bold">
-                        {formaterMontant(marge)}
-                      </p>
-                      {marge > 0 && formData.purchase_price && (
-                        <p className="text-base-content/60 mt-1">
-                          ({((marge / Number(formData.purchase_price)) * 100).toFixed(1)}% du prix d'achat)
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         </div>
 
@@ -1733,9 +1604,6 @@ const ProductForm = () => {
   );
 };
 
-// ============================================================
-// Petit composant pour saisir une valeur d'option
-// ============================================================
 const OptionValueInput = ({ onAdd }) => {
   const [value, setValue] = useState('');
   const submit = () => {
@@ -1748,7 +1616,7 @@ const OptionValueInput = ({ onAdd }) => {
     <div className="join w-full">
       <input
         type="text"
-        placeholder="Ajouter une valeur (ex: S) puis Entrée"
+        placeholder="Valeur (ex: S) puis Entrée"
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {

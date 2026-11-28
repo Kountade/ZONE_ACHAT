@@ -1,15 +1,20 @@
 // src/components/inventaire/AddStockManual.jsx
 // ============================================================
-// VERSION OPTIMISÉE - Chargement rapide (inspiré de ClientForm/DevisForm)
+// VERSION corrigée avec gestion complète des VARIANTES
+// ✅ Sélecteur de variante fonctionnel
+// ✅ Prix effectifs (override variante ou héritage produit)
+// ✅ Pré-sélection depuis URL (?product=X&variant=Y)
+// ✅ Fallback si /products/brief/ ne contient pas has_variants
+// ✅ Diagnostic console détaillé
 // ============================================================
 
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Save, Loader2, AlertCircle, CheckCircle, PackagePlus,
   Package, Building2, Calendar, DollarSign, FileText, Info, Eye,
   Tag, Hash, Box, Layers, Clock, Shield, Check, PlusCircle,
-  BadgeDollarSign, PenLine, AlertTriangle, X,
+  BadgeDollarSign, PenLine, AlertTriangle, X, Sparkles, RefreshCw,
 } from 'lucide-react';
 import AxiosInstance from '../AxiosInstance';
 
@@ -40,16 +45,10 @@ class ErrorBoundary extends React.Component {
               {this.state.error?.toString()}
             </pre>
             <div className="mt-6 flex gap-3">
-              <button
-                onClick={() => window.location.reload()}
-                className="btn btn-primary"
-              >
+              <button onClick={() => window.location.reload()} className="btn btn-primary">
                 Recharger
               </button>
-              <button
-                onClick={() => window.location.href = '/stocks'}
-                className="btn btn-ghost"
-              >
+              <button onClick={() => window.location.href = '/stocks'} className="btn btn-ghost">
                 Retour aux stocks
               </button>
             </div>
@@ -66,22 +65,30 @@ class ErrorBoundary extends React.Component {
 // ============================================================
 const AddStockManualContent = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
-  // États
+  const preselectedProductId = searchParams.get('product') || '';
+  const preselectedVariantId = searchParams.get('variant') || '';
+
   const [chargementInitial, setChargementInitial] = useState(true);
   const [chargement, setChargement] = useState(false);
   const [erreur, setErreur] = useState(null);
   const [succes, setSucces] = useState(false);
   const [errors, setErrors] = useState({});
 
-  // Données
   const [products, setProducts] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState(null);
 
-  // Formulaire
+  // ✅ Variantes
+  const [productVariants, setProductVariants] = useState([]);
+  const [chargementVariants, setChargementVariants] = useState(false);
+  const [selectedVariant, setSelectedVariant] = useState(null);
+  const [variantsError, setVariantsError] = useState(null);
+
   const [formData, setFormData] = useState({
-    product_id: '',
+    product_id: preselectedProductId,
+    variant_id: '',
     warehouse_id: '',
     quantity: '',
     lot_number: '',
@@ -102,10 +109,7 @@ const AddStockManualContent = () => {
   };
 
   // ============================================================
-  // CHARGEMENT INITIAL OPTIMISÉ
-  // - Pas de useRef : évite le blocage du second effet en StrictMode
-  // - AbortController : annule les requêtes si le composant est démonté
-  // - Chargement PARALLÈLE au lieu de séquentiel
+  // CHARGEMENT INITIAL
   // ============================================================
   useEffect(() => {
     let isMounted = true;
@@ -124,39 +128,37 @@ const AddStockManualContent = () => {
       const headers = { Authorization: `Token ${token}` };
 
       try {
-        // ✅ CHARGEMENT EN PARALLÈLE
         const [whResult, prResult] = await Promise.allSettled([
-          // 1. Warehouses (rapide)
           AxiosInstance.get('/warehouses/?active=true&page_size=200', {
-            headers,
-            signal: controller.signal,
+            headers, signal: controller.signal,
           }),
-          // 2. Products (essai brief/, sinon fallback)
           AxiosInstance.get('/products/brief/', {
-            headers,
-            signal: controller.signal,
+            headers, signal: controller.signal,
           }),
         ]);
 
         if (!isMounted) return;
 
-        // Traitement des résultats
         if (whResult.status === 'fulfilled') {
           setWarehouses(normalizeData(whResult.value.data));
         }
 
         if (prResult.status === 'fulfilled') {
-          setProducts(normalizeData(prResult.value.data));
+          const list = normalizeData(prResult.value.data);
+          console.log('✅ [Init] Produits chargés:', list.length);
+          console.log('   Premier produit:', list[0]);
+          console.log('   has_variants présent ?', list[0]?.has_variants !== undefined);
+          setProducts(list);
         } else {
-          // Fallback si /brief/ n'existe pas
+          // Fallback
           try {
             const fallbackRes = await AxiosInstance.get(
               '/products/?status=active&page_size=500',
               { headers, signal: controller.signal }
             );
-            if (isMounted) {
-              setProducts(normalizeData(fallbackRes.data));
-            }
+            const list = normalizeData(fallbackRes.data);
+            console.log('✅ [Init] Produits chargés (fallback):', list.length);
+            if (isMounted) setProducts(list);
           } catch (fallbackErr) {
             if (fallbackErr.name === 'CanceledError') return;
             if (isMounted) setProducts([]);
@@ -166,7 +168,6 @@ const AddStockManualContent = () => {
         if (!isMounted || err.name === 'CanceledError' || err.code === 'ERR_CANCELED') {
           return;
         }
-
         if (err.response?.status === 401) {
           navigate('/login');
         } else {
@@ -186,15 +187,34 @@ const AddStockManualContent = () => {
   }, [navigate]);
 
   // ============================================================
-  // MISE À JOUR DU PRODUIT SÉLECTIONNÉ
+  // Chargement variantes (via URL pré-sélectionné)
+  // ============================================================
+  useEffect(() => {
+    if (!chargementInitial && preselectedProductId && products.length > 0) {
+      const product = products.find(p => String(p.id) === String(preselectedProductId));
+      if (product && product.has_variants) {
+        loadProductVariants(parseInt(preselectedProductId, 10));
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chargementInitial, products.length]);
+
+  // ============================================================
+  // Produit sélectionné → charger variantes
   // ============================================================
   useEffect(() => {
     if (!formData.product_id) {
       setSelectedProduct(null);
+      setProductVariants([]);
+      setSelectedVariant(null);
+      setVariantsError(null);
       return;
     }
+
     const productId = parseInt(formData.product_id, 10);
     const product = products.find((p) => p.id === productId);
+    console.log('🔍 [Produit] Sélectionné:', product);
+    console.log('   has_variants:', product?.has_variants);
     setSelectedProduct(product || null);
 
     if (product) {
@@ -203,8 +223,93 @@ const AddStockManualContent = () => {
         purchase_price: prev.purchase_price || product.purchase_price || '',
         selling_price: prev.selling_price || product.selling_price || '',
       }));
+
+      if (product.has_variants) {
+        loadProductVariants(productId);
+      } else {
+        setProductVariants([]);
+        setSelectedVariant(null);
+        setVariantsError(null);
+        setFormData((prev) => ({ ...prev, variant_id: '' }));
+      }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.product_id, products]);
+
+  // ============================================================
+  // Chargement des variantes
+  // ============================================================
+  const loadProductVariants = async (productId) => {
+    setChargementVariants(true);
+    setVariantsError(null);
+
+    try {
+      const token = getToken();
+      const res = await AxiosInstance.get(`/products/${productId}/variants/`, {
+        headers: { Authorization: `Token ${token}` },
+      });
+
+      const variants = normalizeData(res.data);
+      console.log('✅ [Variantes] Chargées:', variants);
+      setProductVariants(variants);
+
+      if (variants.length === 0) {
+        setVariantsError(
+          'Ce produit est marqué « à variantes » mais aucune variante n\'est définie. ' +
+          'Créez des variantes depuis la page produit.'
+        );
+      }
+
+      // Pré-sélection
+      const preVarId = parseInt(preselectedVariantId, 10);
+      if (preVarId && variants.find(v => v.id === preVarId)) {
+        setSelectedVariant(variants.find(v => v.id === preVarId));
+        setFormData(prev => ({ ...prev, variant_id: String(preVarId) }));
+      } else if (variants.length === 1) {
+        setSelectedVariant(variants[0]);
+        setFormData(prev => ({ ...prev, variant_id: String(variants[0].id) }));
+      }
+    } catch (err) {
+      console.error('❌ [Variantes] Erreur:', err.response?.data || err);
+
+      const status = err.response?.status;
+      let msg = 'Impossible de charger les variantes.';
+
+      if (status === 404) {
+        msg = 'L\'endpoint /products/{id}/variants/ n\'existe pas côté serveur.';
+      } else if (status === 500) {
+        msg = 'Erreur serveur lors du chargement des variantes. Consultez les logs Django.';
+      } else if (err.response?.data?.detail) {
+        msg = err.response.data.detail;
+      }
+
+      setVariantsError(msg);
+      setProductVariants([]);
+    } finally {
+      setChargementVariants(false);
+    }
+  };
+
+  // ============================================================
+  // Variante sélectionnée → prix effectifs
+  // ============================================================
+  useEffect(() => {
+    if (!formData.variant_id) {
+      setSelectedVariant(null);
+      return;
+    }
+    const variantId = parseInt(formData.variant_id, 10);
+    const variant = productVariants.find(v => v.id === variantId);
+    setSelectedVariant(variant || null);
+
+    if (variant) {
+      setFormData(prev => ({
+        ...prev,
+        purchase_price: variant.purchase_price || variant.effective_purchase_price || '',
+        selling_price: variant.selling_price || variant.effective_selling_price || '',
+      }));
+    }
+  }, [formData.variant_id, productVariants]);
 
   // ============================================================
   // HANDLERS
@@ -226,9 +331,19 @@ const AddStockManualContent = () => {
     if (!formData.quantity || parseInt(formData.quantity, 10) <= 0) {
       newErrors.quantity = 'La quantité doit être supérieure à 0';
     }
+
+    if (selectedProduct?.has_variants) {
+      if (productVariants.length === 0) {
+        newErrors.variant_id = 'Aucune variante définie pour ce produit.';
+      } else if (!formData.variant_id) {
+        newErrors.variant_id = 'Sélectionnez une variante (produit à variantes)';
+      }
+    }
+
     if (selectedProduct?.has_expiry && !formData.expiry_date) {
       newErrors.expiry_date = "Date d'expiration requise pour ce produit";
     }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -265,12 +380,18 @@ const AddStockManualContent = () => {
         reason: formData.reason || 'Ajout manuel',
       };
 
+      if (formData.variant_id) {
+        payload.variant_id = parseInt(formData.variant_id, 10);
+      }
+
       if (formData.lot_number?.trim()) payload.lot_number = formData.lot_number.trim();
       if (formData.batch_number?.trim()) payload.batch_number = formData.batch_number.trim();
       if (formData.expiry_date) payload.expiry_date = formData.expiry_date;
       if (formData.purchase_price) payload.purchase_price = parseFloat(formData.purchase_price);
       if (formData.selling_price) payload.selling_price = parseFloat(formData.selling_price);
       if (formData.notes?.trim()) payload.notes = formData.notes.trim();
+
+      console.log('📤 [Submit] Payload:', payload);
 
       await AxiosInstance.post('/products/add_stock_manual/', payload, { headers });
 
@@ -281,6 +402,8 @@ const AddStockManualContent = () => {
         navigate('/login');
         return;
       }
+
+      console.error('❌ [Submit] Erreur:', error.response?.data || error);
 
       let msg = "Erreur lors de l'ajout";
       const data = error.response?.data;
@@ -325,7 +448,7 @@ const AddStockManualContent = () => {
   const valeurTotale = quantite * prixAchat;
 
   // ============================================================
-  // LOADER INITIAL
+  // LOADER
   // ============================================================
   if (chargementInitial) {
     return (
@@ -360,6 +483,11 @@ const AddStockManualContent = () => {
             <h1 className="text-xl font-bold flex items-center gap-2 truncate">
               <PackagePlus className="w-5 h-5 text-primary" />
               Ajout manuel de stock
+              {selectedProduct?.has_variants && (
+                <span className="badge badge-primary badge-sm gap-1">
+                  <Layers className="w-3 h-3" /> Variantes
+                </span>
+              )}
             </h1>
           </div>
           <div className="badge badge-primary hidden sm:flex">Ajout direct</div>
@@ -387,7 +515,7 @@ const AddStockManualContent = () => {
 
       <form onSubmit={handleSubmit}>
         <div className="w-full grid grid-cols-1 lg:grid-cols-3 gap-6 p-6">
-          {/* COLONNE PRINCIPALE (2/3) */}
+          {/* COLONNE PRINCIPALE */}
           <div className="lg:col-span-2 space-y-6">
             {/* SECTION 1 : Produit & Entrepôt */}
             <div className="card bg-base-100 shadow-sm border border-base-300">
@@ -418,6 +546,7 @@ const AddStockManualContent = () => {
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.code} - {p.name}
+                            {p.has_variants ? ' 🎨' : ''}
                           </option>
                         ))}
                       </select>
@@ -455,23 +584,76 @@ const AddStockManualContent = () => {
                     </div>
                   </div>
 
-                  {/* Info produit sélectionné */}
+                  {/* ✅ Sélecteur de variante */}
+                  {selectedProduct?.has_variants && (
+                    <div className="form-control w-full">
+                      <label className="label py-0 pb-1.5">
+                        <span className="label-text text-sm font-medium">
+                          <Layers className="w-3 h-3 mr-1 inline" /> Variante{' '}
+                          <span className="text-error">*</span>
+                          {chargementVariants && (
+                            <Loader2 className="w-3 h-3 inline ml-2 animate-spin" />
+                          )}
+                        </span>
+                      </label>
+                      <select
+                        name="variant_id"
+                        className={`select select-bordered w-full ${errors.variant_id ? 'select-error' : ''}`}
+                        value={formData.variant_id}
+                        onChange={handleChange}
+                        required
+                        disabled={chargementVariants}
+                      >
+                        <option value="">
+                          {chargementVariants
+                            ? 'Chargement des variantes...'
+                            : `— Sélectionner une variante (${productVariants.length}) —`}
+                        </option>
+                        {productVariants.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} ({v.sku}) — Stock: {v.current_stock || 0}
+                          </option>
+                        ))}
+                      </select>
+                      {errors.variant_id && (
+                        <span className="text-error text-xs mt-1">{errors.variant_id}</span>
+                      )}
+                      {variantsError && (
+                        <div className="alert alert-warning py-1.5 mt-2">
+                          <AlertTriangle className="w-3 h-3" />
+                          <span className="text-xs">{variantsError}</span>
+                          <button
+                            type="button"
+                            onClick={() => loadProductVariants(parseInt(formData.product_id, 10))}
+                            className="btn btn-ghost btn-xs ml-auto gap-1"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Réessayer
+                          </button>
+                        </div>
+                      )}
+                      {selectedVariant && (
+                        <div className="alert alert-info py-1.5 mt-2">
+                          <Info className="w-3 h-3" />
+                          <span className="text-xs">
+                            Prix effectif achat : {formaterMontant(selectedVariant.effective_purchase_price)}
+                            {' · '}
+                            vente : {formaterMontant(selectedVariant.effective_selling_price)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Info produit */}
                   {selectedProduct && (
                     <div className="alert alert-info py-2">
                       <Info className="w-4 h-4" />
                       <div className="text-xs flex-1">
                         <div className="flex flex-wrap gap-x-4 gap-y-1">
-                          <span>
-                            <strong>Code :</strong> {selectedProduct.code}
-                          </span>
-                          <span>
-                            <strong>Expiration :</strong>{' '}
-                            {selectedProduct.has_expiry ? 'Oui' : 'Non'}
-                          </span>
-                          <span>
-                            <strong>Prix achat :</strong>{' '}
-                            {formaterMontant(selectedProduct.purchase_price)}
-                          </span>
+                          <span><strong>Code :</strong> {selectedProduct.code}</span>
+                          <span><strong>Expiration :</strong> {selectedProduct.has_expiry ? 'Oui' : 'Non'}</span>
+                          <span><strong>Variantes :</strong> {selectedProduct.has_variants ? 'Oui' : 'Non'}</span>
+                          <span><strong>Prix achat :</strong> {formaterMontant(selectedProduct.purchase_price)}</span>
                         </div>
                       </div>
                     </div>
@@ -508,11 +690,15 @@ const AddStockManualContent = () => {
                       />
                       {errors.quantity ? (
                         <span className="text-error text-xs mt-1">{errors.quantity}</span>
-                      ) : selectedProduct ? (
+                      ) : (
                         <span className="text-xs text-base-content/40 mt-1">
-                          Stock actuel : {selectedProduct.current_stock || 0} unités
+                          {selectedVariant
+                            ? `Stock variante : ${selectedVariant.current_stock || 0} unités`
+                            : selectedProduct
+                              ? `Stock produit : ${selectedProduct.current_stock || 0} unités`
+                              : ''}
                         </span>
-                      ) : null}
+                      )}
                     </div>
 
                     <div className="form-control w-full">
@@ -554,8 +740,7 @@ const AddStockManualContent = () => {
                     <div className="form-control w-full">
                       <label className="label py-0 pb-1.5">
                         <span className="label-text text-sm font-medium">
-                          <Calendar className="w-3 h-3 mr-1 inline" /> Date
-                          d'expiration
+                          <Calendar className="w-3 h-3 mr-1 inline" /> Date d'expiration
                           {selectedProduct?.has_expiry && (
                             <span className="text-error ml-1">*</span>
                           )}
@@ -582,7 +767,12 @@ const AddStockManualContent = () => {
               <div className="card-body p-0">
                 <div className="px-5 py-3 border-b bg-base-200/30 flex items-center gap-2">
                   <DollarSign className="w-4 h-4 text-primary" />
-                  <h2 className="font-semibold text-sm">Prix</h2>
+                  <h2 className="font-semibold text-sm">
+                    Prix{' '}
+                    {selectedVariant && (
+                      <span className="text-xs text-base-content/50">(variante)</span>
+                    )}
+                  </h2>
                 </div>
                 <div className="p-5">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -607,7 +797,7 @@ const AddStockManualContent = () => {
                         />
                       </div>
                       <span className="text-xs text-base-content/40 mt-1">
-                        Vide = prix du produit
+                        Vide = prix du {selectedVariant ? 'variante' : 'produit'}
                       </span>
                     </div>
 
@@ -632,7 +822,7 @@ const AddStockManualContent = () => {
                         />
                       </div>
                       <span className="text-xs text-base-content/40 mt-1">
-                        Vide = prix du produit
+                        Vide = prix du {selectedVariant ? 'variante' : 'produit'}
                       </span>
                     </div>
                   </div>
@@ -651,8 +841,7 @@ const AddStockManualContent = () => {
                   <div className="form-control w-full">
                     <label className="label py-0 pb-1.5">
                       <span className="label-text text-sm font-medium">
-                        <FileText className="w-3 h-3 mr-1 inline" /> Raison de
-                        l'ajout
+                        <FileText className="w-3 h-3 mr-1 inline" /> Raison de l'ajout
                       </span>
                     </label>
                     <input
@@ -670,9 +859,7 @@ const AddStockManualContent = () => {
                     <label className="label py-0 pb-1.5">
                       <span className="label-text text-sm font-medium">
                         <PenLine className="w-3 h-3 mr-1 inline" /> Notes
-                        <span className="text-xs text-base-content/40 ml-1">
-                          (observations)
-                        </span>
+                        <span className="text-xs text-base-content/40 ml-1">(observations)</span>
                       </span>
                     </label>
                     <textarea
@@ -689,7 +876,7 @@ const AddStockManualContent = () => {
             </div>
           </div>
 
-          {/* COLONNE APERÇU (1/3) */}
+          {/* COLONNE APERÇU */}
           <div className="lg:col-span-1 space-y-6">
             <div className="card bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/20 shadow-sm">
               <div className="card-body">
@@ -704,11 +891,16 @@ const AddStockManualContent = () => {
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="font-mono text-xs text-base-content/50 truncate">
-                        {selectedProduct?.code || 'CODE'}
+                        {selectedVariant?.sku || selectedProduct?.code || 'CODE'}
                       </p>
                       <p className="font-bold text-sm mt-0.5 truncate">
                         {selectedProduct?.name || 'Nom du produit'}
                       </p>
+                      {selectedVariant && (
+                        <p className="text-[10px] text-primary truncate">
+                          {selectedVariant.label}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="divider my-3"></div>
@@ -716,16 +908,12 @@ const AddStockManualContent = () => {
                     <div className="flex justify-between">
                       <span className="text-base-content/60">Entrepôt :</span>
                       <span className="font-medium truncate ml-2 max-w-[140px]">
-                        {formData.warehouse_id
-                          ? getWarehouseName(formData.warehouse_id)
-                          : '—'}
+                        {formData.warehouse_id ? getWarehouseName(formData.warehouse_id) : '—'}
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-base-content/60">Quantité :</span>
-                      <span className="font-mono font-bold text-success">
-                        +{quantite}
-                      </span>
+                      <span className="font-mono font-bold text-success">+{quantite}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-base-content/60">Lot :</span>
@@ -741,9 +929,7 @@ const AddStockManualContent = () => {
                       <div className="space-y-2 text-xs">
                         <div className="flex justify-between">
                           <span className="text-base-content/60">Prix achat :</span>
-                          <span className="font-mono">
-                            {formaterMontant(prixAchat)}
-                          </span>
+                          <span className="font-mono">{formaterMontant(prixAchat)}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-base-content/60">Valeur totale :</span>
@@ -772,7 +958,6 @@ const AddStockManualContent = () => {
               </div>
             </div>
 
-            {/* Info box */}
             <div className="card bg-info/5 border border-info/20">
               <div className="card-body p-4">
                 <div className="flex items-start gap-2">
@@ -780,16 +965,18 @@ const AddStockManualContent = () => {
                   <div className="text-xs">
                     <p className="font-medium text-info mb-1">À savoir</p>
                     <p className="text-base-content/70">
-                      L'ajout manuel crée un <strong>nouveau lot</strong> dans
-                      l'entrepôt. Un <strong>mouvement</strong> de type
-                      "Entrée par achat" est automatiquement enregistré.
+                      L'ajout manuel crée un <strong>nouveau lot</strong> dans l'entrepôt.
+                      Un <strong>mouvement</strong> de type "Entrée par achat" est
+                      automatiquement enregistré.
+                      {selectedVariant && (
+                        <> Le stock est ajouté à la <strong>variante sélectionnée</strong>.</>
+                      )}
                     </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Alerte expiration */}
             {selectedProduct?.has_expiry && !formData.expiry_date && (
               <div className="card bg-warning/5 border border-warning/20">
                 <div className="card-body p-4">
@@ -800,8 +987,7 @@ const AddStockManualContent = () => {
                         Date d'expiration requise
                       </p>
                       <p className="text-base-content/70">
-                        Ce produit a une date d'expiration obligatoire.
-                        Remplissez le champ correspondant.
+                        Ce produit a une date d'expiration obligatoire. Remplissez le champ correspondant.
                       </p>
                     </div>
                   </div>
@@ -809,7 +995,6 @@ const AddStockManualContent = () => {
               </div>
             )}
 
-            {/* Conseil */}
             <div className="card bg-success/5 border border-success/20">
               <div className="card-body p-4">
                 <div className="flex items-start gap-2">
@@ -817,8 +1002,7 @@ const AddStockManualContent = () => {
                   <div className="text-xs">
                     <p className="font-medium text-success mb-1">Traçabilité</p>
                     <p className="text-base-content/70">
-                      Utilisez un <strong>numéro de lot unique</strong> pour
-                      faciliter le suivi et les retours.
+                      Utilisez un <strong>numéro de lot unique</strong> pour faciliter le suivi et les retours.
                     </p>
                   </div>
                 </div>
@@ -844,7 +1028,8 @@ const AddStockManualContent = () => {
               disabled={
                 chargement ||
                 products.length === 0 ||
-                warehouses.length === 0
+                warehouses.length === 0 ||
+                (selectedProduct?.has_variants && !formData.variant_id)
               }
             >
               {chargement ? (
@@ -865,7 +1050,7 @@ const AddStockManualContent = () => {
 };
 
 // ============================================================
-// WRAPPER AVEC ERROR BOUNDARY
+// WRAPPER
 // ============================================================
 const AddStockManual = () => (
   <ErrorBoundary>

@@ -1,6 +1,8 @@
 // src/components/pos/PosForm.jsx
 // ============================================================
 // VERSION OPTIMISÉE - Recherche serveur + Voir tous les produits
+// ✅ Support des variantes (modale + API)
+// ✅ Ordre des hooks corrigé (addToCart déclaré avant selectVariant)
 // ============================================================
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -64,12 +66,12 @@ const PosFormContent = () => {
   const validateButtonRef = useRef(null);
 
   // ============================================================
-  // ÉTATS
+  // 1. ÉTATS
   // ============================================================
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [loadingAll, setLoadingAll] = useState(false);       // ✅ NOUVEAU
-  const [allProductsLoaded, setAllProductsLoaded] = useState(false); // ✅ NOUVEAU
+  const [loadingAll, setLoadingAll] = useState(false);
+  const [allProductsLoaded, setAllProductsLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -78,8 +80,8 @@ const PosFormContent = () => {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [selectedWarehouse, setSelectedWarehouse] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');  // ✅ NOUVEAU
-  const [isSearching, setIsSearching] = useState(false);      // ✅ NOUVEAU
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+  const [isSearching, setIsSearching] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('');
   const [cart, setCart] = useState([]);
   const [showCustomerModal, setShowCustomerModal] = useState(false);
@@ -96,7 +98,11 @@ const PosFormContent = () => {
   const [quantityInput, setQuantityInput] = useState('');
   const [isInitialized, setIsInitialized] = useState(false);
 
-  // ✅ PAGINATION CLIENTS
+  // ✅ Modale variante
+  const [variantModalProduct, setVariantModalProduct] = useState(null);
+  const [variantModalLoading, setVariantModalLoading] = useState(false);
+
+  // ✅ Pagination clients
   const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [filteredCustomers, setFilteredCustomers] = useState([]);
   const [customerPage, setCustomerPage] = useState(1);
@@ -104,18 +110,18 @@ const PosFormContent = () => {
   const [customerTotal, setCustomerTotal] = useState(0);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
 
-  // ✅ PAGINATION PRODUITS
+  // ✅ Pagination produits
   const [productHasMore, setProductHasMore] = useState(true);
   const [productTotal, setProductTotal] = useState(0);
 
-  // États pour la création rapide de client
+  // Création client
   const [newCustomer, setNewCustomer] = useState({ name: '', phone: '', type: 'particulier' });
   const [creatingCustomer, setCreatingCustomer] = useState(false);
 
   const getToken = () => localStorage.getItem('Token');
 
   // ============================================================
-  // ✅ NOTIFICATION
+  // 2. showNotification
   // ============================================================
   const showNotification = useCallback((message, type = 'success') => {
     setNotification({ show: true, message, type });
@@ -125,7 +131,7 @@ const PosFormContent = () => {
   }, []);
 
   // ============================================================
-  // ✅ NORMALISATION
+  // 3. Normalisation
   // ============================================================
   const normalizeData = (data) => {
     if (Array.isArray(data)) return data;
@@ -148,7 +154,7 @@ const PosFormContent = () => {
   };
 
   // ============================================================
-  // ✅ PRIX DE GROS DISPONIBLES
+  // 4. Mémoïsations prix
   // ============================================================
   const hasWholesaleProducts = useMemo(() => {
     return products.some(p => (parseFloat(p.wholesale_price) || 0) > 0);
@@ -159,7 +165,7 @@ const PosFormContent = () => {
   }, [products]);
 
   // ============================================================
-  // ✅ URL DES IMAGES
+  // 5. getImageUrl + transformProduct
   // ============================================================
   const getImageUrl = useCallback((imagePath) => {
     if (!imagePath) return null;
@@ -169,9 +175,6 @@ const PosFormContent = () => {
     return `http://127.0.0.1:8000/media/${imagePath}`;
   }, []);
 
-  // ============================================================
-  // ✅ TRANSFORMATION PRODUIT
-  // ============================================================
   const transformProduct = useCallback((product) => ({
     ...product,
     image_url: product.image_url || getImageUrl(product.image),
@@ -179,11 +182,12 @@ const PosFormContent = () => {
     selling_price: parseFloat(product.selling_price) || 0,
     wholesale_price: parseFloat(product.wholesale_price) || 0,
     barcode: product.barcode || '',
-    display_price: parseFloat(product.selling_price) || 0
+    display_price: parseFloat(product.selling_price) || 0,
+    has_variants: !!product.has_variants
   }), [getImageUrl]);
 
   // ============================================================
-  // ✅ CHARGEMENT DES PRODUITS (avec recherche serveur)
+  // 6. Fetch products / customers
   // ============================================================
   const fetchProducts = useCallback(async (page = 1, append = false, search = '') => {
     try {
@@ -219,9 +223,6 @@ const PosFormContent = () => {
     }
   }, [selectedCategory, transformProduct]);
 
-  // ============================================================
-  // ✅ NOUVEAU : CHARGER TOUS LES PRODUITS
-  // ============================================================
   const loadAllProducts = useCallback(async () => {
     if (loadingAll) return;
 
@@ -235,7 +236,7 @@ const PosFormContent = () => {
       const params = new URLSearchParams();
       params.append('status', 'active');
       params.append('page', 1);
-      params.append('page_size', 5000); // ✅ Très grande taille pour tout charger
+      params.append('page_size', 5000);
 
       if (selectedCategory) params.append('category', selectedCategory);
 
@@ -262,9 +263,6 @@ const PosFormContent = () => {
     }
   }, [loadingAll, selectedCategory, transformProduct, showNotification]);
 
-  // ============================================================
-  // ✅ CHARGEMENT DES CLIENTS
-  // ============================================================
   const fetchCustomers = useCallback(async (page = 1, search = '', append = false) => {
     setLoadingCustomers(true);
     try {
@@ -300,7 +298,7 @@ const PosFormContent = () => {
   }, []);
 
   // ============================================================
-  // ✅ CHARGEMENT INITIAL
+  // 7. fetchInitialData
   // ============================================================
   const fetchInitialData = useCallback(async () => {
     setLoading(true);
@@ -369,6 +367,9 @@ const PosFormContent = () => {
     }
   }, [navigate, showNotification, transformProduct]);
 
+  // ============================================================
+  // 8. useEffects
+  // ============================================================
   useEffect(() => {
     fetchInitialData();
     const timer = setTimeout(() => {
@@ -377,20 +378,13 @@ const PosFormContent = () => {
     return () => clearTimeout(timer);
   }, [fetchInitialData]);
 
-  // ============================================================
-  // ✅ DEBOUNCE DE LA RECHERCHE (500ms)
-  // ============================================================
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearchTerm(searchTerm);
     }, 500);
-
     return () => clearTimeout(timer);
   }, [searchTerm]);
 
-  // ============================================================
-  // ✅ RECHERCHE SERVEUR PRODUITS (déclenchée par debouncedSearchTerm)
-  // ============================================================
   useEffect(() => {
     if (!isInitialized) return;
 
@@ -406,9 +400,6 @@ const PosFormContent = () => {
     performSearch();
   }, [debouncedSearchTerm, selectedCategory, isInitialized, fetchProducts]);
 
-  // ============================================================
-  // ✅ RECHERCHE SERVEUR CLIENTS (debounce)
-  // ============================================================
   useEffect(() => {
     if (!showCustomerModal) return;
 
@@ -420,9 +411,6 @@ const PosFormContent = () => {
     return () => clearTimeout(timer);
   }, [customerSearchTerm, showCustomerModal, fetchCustomers]);
 
-  // ============================================================
-  // ✅ METTRE À JOUR LES PRIX SELON LE MODE
-  // ============================================================
   useEffect(() => {
     if (!isInitialized) return;
     setProducts(prevProducts =>
@@ -435,9 +423,6 @@ const PosFormContent = () => {
     );
   }, [priceType, isInitialized]);
 
-  // ============================================================
-  // ✅ FORCER MODE DÉTAIL SI AUCUN PRIX DE GROS
-  // ============================================================
   useEffect(() => {
     if (!isInitialized) return;
     if (!hasWholesaleProducts && priceType === 'gros') {
@@ -454,7 +439,7 @@ const PosFormContent = () => {
   }, [hasWholesaleProducts, priceType, isInitialized, showNotification]);
 
   // ============================================================
-  // ✅ CHARGER PLUS DE CLIENTS
+  // 9. Load more
   // ============================================================
   const loadMoreCustomers = useCallback(() => {
     if (!customerHasMore || loadingCustomers) return;
@@ -463,9 +448,6 @@ const PosFormContent = () => {
     fetchCustomers(nextPage, customerSearchTerm, true);
   }, [customerHasMore, loadingCustomers, customerPage, customerSearchTerm, fetchCustomers]);
 
-  // ============================================================
-  // ✅ CHARGER PLUS DE PRODUITS
-  // ============================================================
   const loadMoreProducts = useCallback(async () => {
     if (!productHasMore || loadingMore) return;
     setLoadingMore(true);
@@ -476,41 +458,200 @@ const PosFormContent = () => {
   }, [productHasMore, loadingMore, currentPage, fetchProducts, debouncedSearchTerm]);
 
   // ============================================================
-  // ✅ GESTION DU CODE-BARRES
+  // 10. openVariantModal (AVANT addToCart)
   // ============================================================
-  const handleBarcodeScan = useCallback((e) => {
+  const openVariantModal = useCallback(async (product) => {
+    setVariantModalProduct({ ...product, variants: [] });
+    setVariantModalLoading(true);
+    try {
+      const token = getToken();
+      const res = await AxiosInstance.get(`/products/${product.id}/variants/`, {
+        headers: { 'Authorization': `Token ${token}` }
+      });
+      const variants = normalizeData(res.data);
+      setVariantModalProduct({ ...product, variants });
+    } catch (err) {
+      console.error('❌ Erreur chargement variantes:', err);
+      showNotification('Impossible de charger les variantes', 'error');
+      setVariantModalProduct(null);
+    } finally {
+      setVariantModalLoading(false);
+    }
+  }, [showNotification]);
+
+  const closeVariantModal = useCallback(() => {
+    setVariantModalProduct(null);
+    setVariantModalLoading(false);
+  }, []);
+
+  // ============================================================
+  // 11. addToCart (APRÈS openVariantModal, AVANT selectVariant)
+  // ============================================================
+  const addToCart = useCallback((product, quantity = 1, variant = null) => {
+    if (product.has_variants && !variant) {
+      openVariantModal(product);
+      return;
+    }
+
+    const stock = variant
+      ? (parseFloat(variant.current_stock) || 0)
+      : (parseFloat(product.stock_quantity) || 0);
+
+    if (stock <= 0) {
+      showNotification(`Stock épuisé pour ${product.name}${variant ? ' — ' + variant.label : ''}`, 'error');
+      return;
+    }
+
+    const wholesalePrice = variant
+      ? parseFloat(variant.effective_wholesale_price ?? variant.wholesale_price) || 0
+      : parseFloat(product.wholesale_price) || 0;
+    const sellingPrice = variant
+      ? parseFloat(variant.effective_selling_price ?? variant.selling_price) || 0
+      : parseFloat(product.selling_price) || 0;
+
+    if (priceType === 'gros' && wholesalePrice <= 0) {
+      showNotification(`${product.name} n'a pas de prix de gros`, 'error');
+      return;
+    }
+
+    const unitPrice = priceType === 'gros'
+      ? (wholesalePrice || sellingPrice || 0)
+      : (sellingPrice || 0);
+
+    if (unitPrice <= 0) {
+      showNotification(`Prix non défini pour ${product.name}`, 'error');
+      return;
+    }
+
+    const lineKey = variant ? `v-${variant.id}` : `p-${product.id}`;
+
+    setCart(prevCart => {
+      const existingIndex = prevCart.findIndex(item => item.lineKey === lineKey);
+      const currentQty = existingIndex !== -1 ? prevCart[existingIndex].quantity : 0;
+      const totalQty = currentQty + quantity;
+
+      if (totalQty > stock) {
+        showNotification(`Stock insuffisant pour ${product.name}`, 'error');
+        return prevCart;
+      }
+
+      if (existingIndex !== -1) {
+        const newCart = [...prevCart];
+        newCart[existingIndex] = {
+          ...newCart[existingIndex],
+          quantity: totalQty,
+          unit_price: unitPrice,
+          price_type: priceType,
+          total: totalQty * unitPrice
+        };
+        return newCart;
+      } else {
+        return [...prevCart, {
+          id: Date.now() + Math.random(),
+          lineKey,
+          product: product,
+          variant: variant,
+          variant_label: variant?.label || null,
+          variant_sku: variant?.sku || null,
+          quantity: quantity,
+          unit_price: unitPrice,
+          price_type: priceType,
+          total: unitPrice * quantity
+        }];
+      }
+    });
+  }, [priceType, showNotification, openVariantModal]);
+
+  // ============================================================
+  // 12. selectVariant (APRÈS addToCart)
+  // ============================================================
+  const selectVariant = useCallback((variant) => {
+    if (!variantModalProduct) return;
+    if ((variant.current_stock || 0) <= 0) {
+      showNotification('Cette variante est en rupture de stock', 'error');
+      return;
+    }
+    addToCart(variantModalProduct, 1, variant);
+    closeVariantModal();
+  }, [variantModalProduct, closeVariantModal, addToCart, showNotification]);
+
+  // ============================================================
+  // 13. handleBarcodeScan (APRÈS addToCart)
+  // ============================================================
+  const handleBarcodeScan = useCallback(async (e) => {
     const value = e.target.value.trim();
     setBarcodeValue(value);
 
     if (value.length >= 8) {
       const product = products.find(p => p.barcode === value);
       if (product) {
-        addToCart(product);
+        if (product.has_variants) {
+          openVariantModal(product);
+        } else {
+          addToCart(product);
+        }
         setBarcodeValue('');
         e.target.value = '';
         showNotification(`${product.name} ajouté`, 'success');
         if (navigator.vibrate) navigator.vibrate(100);
-      } else {
+        return;
+      }
+
+      try {
+        const token = getToken();
+        const res = await AxiosInstance.get(`/products/?search=${encodeURIComponent(value)}&page_size=10`, {
+          headers: { 'Authorization': `Token ${token}` }
+        });
+        const found = normalizeData(res.data);
+        if (found.length > 0) {
+          const p = transformProduct(found[0]);
+          if (p.has_variants) {
+            try {
+              const vRes = await AxiosInstance.get(`/products/${p.id}/variants/`, {
+                headers: { 'Authorization': `Token ${token}` }
+              });
+              const variants = normalizeData(vRes.data);
+              const vMatch = variants.find(v => v.barcode === value || v.sku === value);
+              if (vMatch) {
+                addToCart(p, 1, vMatch);
+                setBarcodeValue('');
+                e.target.value = '';
+                showNotification(`${p.name} (${vMatch.label}) ajouté`, 'success');
+                if (navigator.vibrate) navigator.vibrate(100);
+                return;
+              }
+              openVariantModal(p);
+            } catch {
+              openVariantModal(p);
+            }
+          } else {
+            addToCart(p);
+            setBarcodeValue('');
+            e.target.value = '';
+            showNotification(`${p.name} ajouté`, 'success');
+            if (navigator.vibrate) navigator.vibrate(100);
+            return;
+          }
+        }
         showNotification(`Code-barres "${value}" non trouvé`, 'error');
-        setTimeout(() => {
-          if (barcodeInputRef.current) barcodeInputRef.current.select();
-        }, 100);
+      } catch {
+        showNotification(`Code-barres "${value}" non trouvé`, 'error');
       }
     }
-  }, [products, priceType, showNotification]);
+  }, [products, transformProduct, addToCart, openVariantModal, showNotification]);
 
-  const handleBarcodeKeyDown = useCallback((e) => {
+  const handleBarcodeKeyDown = useCallback(async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
       const value = e.target.value.trim();
-      if (value.length >= 8) handleBarcodeScan(e);
+      if (value.length >= 8) await handleBarcodeScan(e);
       else if (value.length > 0) showNotification('Code-barres trop court', 'error');
     }
   }, [handleBarcodeScan, showNotification]);
 
   // ============================================================
-  // ✅ FILTRAGE ET TRI (local, sur les produits chargés)
+  // 14. Filtrage / tri
   // ============================================================
   const filteredProducts = useMemo(() => {
     let filtered = products;
@@ -557,64 +698,8 @@ const PosFormContent = () => {
   }, [sortedProducts, currentPage, itemsPerPage]);
 
   // ============================================================
-  // ✅ GESTION DU PANIER
+  // 15. Gestion panier
   // ============================================================
-  const addToCart = useCallback((product, quantity = 1) => {
-    if (product.stock_quantity <= 0) {
-      showNotification(`Stock épuisé pour ${product.name}`, 'error');
-      return;
-    }
-
-    const wholesalePrice = parseFloat(product.wholesale_price) || 0;
-    const sellingPrice = parseFloat(product.selling_price) || 0;
-
-    if (priceType === 'gros' && wholesalePrice <= 0) {
-      showNotification(`${product.name} n'a pas de prix de gros`, 'error');
-      return;
-    }
-
-    const unitPrice = priceType === 'gros'
-      ? (wholesalePrice || sellingPrice || 0)
-      : (sellingPrice || 0);
-
-    if (unitPrice <= 0) {
-      showNotification(`Prix non défini pour ${product.name}`, 'error');
-      return;
-    }
-
-    setCart(prevCart => {
-      const existingIndex = prevCart.findIndex(item => item.product.id === product.id);
-      const currentQty = existingIndex !== -1 ? prevCart[existingIndex].quantity : 0;
-      const totalQty = currentQty + quantity;
-
-      if (totalQty > product.stock_quantity) {
-        showNotification(`Stock insuffisant pour ${product.name}`, 'error');
-        return prevCart;
-      }
-
-      if (existingIndex !== -1) {
-        const newCart = [...prevCart];
-        newCart[existingIndex] = {
-          ...newCart[existingIndex],
-          quantity: totalQty,
-          unit_price: unitPrice,
-          price_type: priceType,
-          total: totalQty * unitPrice
-        };
-        return newCart;
-      } else {
-        return [...prevCart, {
-          id: Date.now() + Math.random(),
-          product: product,
-          quantity: quantity,
-          unit_price: unitPrice,
-          price_type: priceType,
-          total: unitPrice * quantity
-        }];
-      }
-    });
-  }, [priceType, showNotification]);
-
   const updateCartQuantityDirect = useCallback((itemId, newQuantity) => {
     const qty = Math.max(1, parseInt(newQuantity) || 1);
     setCart(prevCart => {
@@ -622,7 +707,11 @@ const PosFormContent = () => {
       if (itemIndex === -1) return prevCart;
 
       const item = prevCart[itemIndex];
-      if (qty > item.product.stock_quantity) {
+      const stock = item.variant
+        ? (parseFloat(item.variant.current_stock) || 0)
+        : (parseFloat(item.product.stock_quantity) || 0);
+
+      if (qty > stock) {
         showNotification(`Stock insuffisant`, 'error');
         return prevCart;
       }
@@ -642,13 +731,16 @@ const PosFormContent = () => {
 
       const newCart = [...prevCart];
       const newQty = newCart[itemIndex].quantity + delta;
+      const stock = newCart[itemIndex].variant
+        ? (parseFloat(newCart[itemIndex].variant.current_stock) || 0)
+        : (parseFloat(newCart[itemIndex].product.stock_quantity) || 0);
 
       if (newQty < 1) {
         newCart.splice(itemIndex, 1);
         return newCart;
       }
 
-      if (newQty > newCart[itemIndex].product.stock_quantity) {
+      if (newQty > stock) {
         showNotification('Stock insuffisant', 'error');
         return prevCart;
       }
@@ -685,7 +777,7 @@ const PosFormContent = () => {
   }, [updateCartQuantityDirect]);
 
   // ============================================================
-  // ✅ CALCUL DES TOTAUX
+  // 16. Totaux
   // ============================================================
   const totals = useMemo(() => {
     const subtotal = cart.reduce((sum, item) => sum + (item.total || 0), 0);
@@ -693,7 +785,7 @@ const PosFormContent = () => {
   }, [cart]);
 
   // ============================================================
-  // ✅ VALIDATION DE LA VENTE
+  // 17. validateSale
   // ============================================================
   const validateSale = useCallback(async () => {
     if (barcodeInputRef.current) barcodeInputRef.current.blur();
@@ -727,6 +819,7 @@ const PosFormContent = () => {
         internal_notes: '',
         lines: cart.map(item => ({
           product: item.product.id,
+          variant: item.variant?.id || null,
           lot: null,
           quantity: item.quantity,
           unit_price: item.unit_price,
@@ -764,7 +857,7 @@ const PosFormContent = () => {
   }, [cart, selectedWarehouse, selectedCustomer, navigate, priceType, showNotification]);
 
   // ============================================================
-  // ✅ CRÉATION RAPIDE DE CLIENT
+  // 18. Création client
   // ============================================================
   const handleCreateCustomer = useCallback(async () => {
     if (!newCustomer.name || !newCustomer.phone) {
@@ -808,22 +901,24 @@ const PosFormContent = () => {
   }, [newCustomer, showNotification]);
 
   // ============================================================
-  // ✅ FORMATAGE
+  // 19. Formatage
   // ============================================================
   const formatPrice = useCallback((price) => {
     const num = parseFloat(price) || 0;
     return new Intl.NumberFormat('fr-FR').format(num) + ' FCFA';
   }, []);
 
-  const getStatusBadge = useCallback((product) => {
-    const stock = parseFloat(product.stock_quantity) || 0;
+  const getStatusBadge = useCallback((product, variant = null) => {
+    const stock = variant
+      ? (parseFloat(variant.current_stock) || 0)
+      : (parseFloat(product.stock_quantity) || 0);
     if (stock <= 0) return <div className="badge badge-error gap-1 text-xs"><AlertTriangle className="w-3 h-3" /> Rupture</div>;
     if (product.min_stock > 0 && stock <= product.min_stock) return <div className="badge badge-warning gap-1 text-xs"><AlertCircle className="w-3 h-3" /> Stock faible</div>;
     return <div className="badge badge-success gap-1 text-xs"><CheckCircle className="w-3 h-3" /> En stock</div>;
   }, []);
 
   // ============================================================
-  // ✅ RENDU
+  // 20. RENDU
   // ============================================================
   if (loading && !isInitialized) {
     return (
@@ -988,6 +1083,76 @@ const PosFormContent = () => {
         </div>
       )}
 
+      {/* Modal Variante */}
+      {variantModalProduct && (
+        <div className="modal modal-open">
+          <div className="modal-box max-w-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <Layers className="w-5 h-5 text-primary" />
+                <h3 className="font-bold text-lg">Choisir une variante</h3>
+              </div>
+              <button className="btn btn-ghost btn-sm btn-circle" onClick={closeVariantModal}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-base-content/60 mb-3">{variantModalProduct.name}</p>
+
+            {variantModalLoading ? (
+              <div className="text-center py-8">
+                <Loader className="w-8 h-8 animate-spin text-primary mx-auto mb-2" />
+                <p className="text-sm text-base-content/60">Chargement des variantes...</p>
+              </div>
+            ) : variantModalProduct.variants.length === 0 ? (
+              <div className="text-center py-8 text-base-content/50">
+                <AlertCircle className="w-10 h-10 mx-auto mb-2 opacity-50" />
+                <p className="text-sm">Aucune variante disponible</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[60vh] overflow-y-auto">
+                {variantModalProduct.variants.map(v => {
+                  const stock = parseFloat(v.current_stock) || 0;
+                  const out = stock <= 0;
+                  const vWholesale = parseFloat(v.effective_wholesale_price ?? v.wholesale_price) || 0;
+                  const vSelling = parseFloat(v.effective_selling_price ?? v.selling_price) || 0;
+                  const displayPrice = priceType === 'gros'
+                    ? (vWholesale || vSelling || 0)
+                    : (vSelling || 0);
+                  return (
+                    <button
+                      key={v.id}
+                      onClick={() => selectVariant(v)}
+                      disabled={out}
+                      className={`card bg-base-200 border-2 text-left p-3 transition-all ${
+                        out
+                          ? 'border-base-300 opacity-50 cursor-not-allowed'
+                          : 'border-primary/30 hover:border-primary hover:shadow-md'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="font-semibold text-sm">{v.label}</span>
+                        <span className={`badge badge-sm ${out ? 'badge-error' : 'badge-success'}`}>
+                          Stock: {stock}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[10px] text-base-content/50 mb-2">{v.sku}</p>
+                      <div className="flex justify-between items-center pt-2 border-t border-base-300">
+                        <span className="text-xs text-base-content/60">Prix</span>
+                        <span className="font-mono font-bold text-primary">{formatPrice(displayPrice)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="modal-action">
+              <button className="btn btn-ghost" onClick={closeVariantModal}>Annuler</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* En-tête */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-base-100 rounded-xl shadow-md border border-base-300 p-4">
         <div>
@@ -1106,7 +1271,7 @@ const PosFormContent = () => {
         </div>
       </div>
 
-      {/* Filtres - ✅ AJOUT du bouton "Voir tous les produits" */}
+      {/* Filtres */}
       <div className="bg-base-100 rounded-xl shadow-md border border-base-300 p-4 lg:p-6">
         <div className="flex flex-col lg:flex-row gap-4">
           <div className="flex-1">
@@ -1177,7 +1342,6 @@ const PosFormContent = () => {
               <Filter className="w-4 h-4" /> Réinitialiser
             </button>
 
-            {/* ✅ NOUVEAU : Bouton "Voir tous les produits" */}
             {!allProductsLoaded && productHasMore && (
               <button
                 className="btn btn-secondary gap-2"
@@ -1246,9 +1410,14 @@ const PosFormContent = () => {
               {paginatedProducts.map(product => (
                 <div
                   key={product.id}
-                  className="card bg-base-200 hover:shadow-lg cursor-pointer border border-transparent hover:border-primary/30"
+                  className="card bg-base-200 hover:shadow-lg cursor-pointer border border-transparent hover:border-primary/30 relative"
                   onClick={() => addToCart(product)}
                 >
+                  {product.has_variants && (
+                    <div className="absolute top-2 right-2 z-10 badge badge-primary badge-sm gap-1">
+                      <Layers className="w-3 h-3" /> Var.
+                    </div>
+                  )}
                   <div className="card-body p-3 text-center">
                     <div className="w-full h-24 bg-base-300 rounded-lg flex items-center justify-center mb-2 overflow-hidden">
                       {product.image_url ? (
@@ -1301,6 +1470,11 @@ const PosFormContent = () => {
                             )}
                           </div>
                           <span className="font-medium">{product.name}</span>
+                          {product.has_variants && (
+                            <span className="badge badge-primary badge-xs gap-1">
+                              <Layers className="w-2.5 h-2.5" /> Var.
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td>{product.code}</td>
@@ -1321,7 +1495,6 @@ const PosFormContent = () => {
             </div>
           )}
 
-          {/* Pagination + Load More */}
           <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-t border-base-300">
             <div className="text-sm text-base-content/60">
               {sortedProducts.length} produit(s) affiché(s) sur {productTotal}
@@ -1339,7 +1512,6 @@ const PosFormContent = () => {
                 </div>
               )}
 
-              {/* ✅ Bouton Charger plus (désactivé si "Tous" chargés) */}
               {productHasMore && !allProductsLoaded && (
                 <button
                   className="btn btn-outline btn-sm gap-2"
@@ -1396,6 +1568,11 @@ const PosFormContent = () => {
                           <span className="text-xs text-base-content/40 font-mono">#{index + 1}</span>
                           <div className="font-medium text-sm truncate flex-1">{item.product.name}</div>
                         </div>
+                        {item.variant_label && (
+                          <div className="text-[10px] text-primary truncate flex items-center gap-1 mt-0.5">
+                            <Layers className="w-2.5 h-2.5" /> {item.variant_label}
+                          </div>
+                        )}
                         <div className="text-xs flex items-center gap-2 flex-wrap mt-1">
                           <span className={`badge ${item.price_type === 'gros' ? 'badge-primary' : 'badge-ghost'} text-[10px]`}>
                             {item.price_type === 'gros' ? 'Gros' : 'Détail'}
@@ -1413,7 +1590,7 @@ const PosFormContent = () => {
                               id={`qty-input-${item.id}`}
                               type="number"
                               min="1"
-                              max={item.product.stock_quantity}
+                              max={item.variant ? item.variant.current_stock : item.product.stock_quantity}
                               className="input input-bordered input-xs w-14 text-center font-bold"
                               value={quantityInput}
                               onChange={(e) => setQuantityInput(e.target.value)}
@@ -1429,7 +1606,7 @@ const PosFormContent = () => {
                             </span>
                           )}
 
-                          <button className="btn btn-ghost btn-xs btn-circle" onClick={() => updateCartQuantity(item.id, 1)} disabled={item.quantity >= item.product.stock_quantity}>
+                          <button className="btn btn-ghost btn-xs btn-circle" onClick={() => updateCartQuantity(item.id, 1)} disabled={item.quantity >= (item.variant ? item.variant.current_stock : item.product.stock_quantity)}>
                             <Plus className="w-3 h-3" />
                           </button>
                         </div>
