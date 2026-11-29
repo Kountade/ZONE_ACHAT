@@ -1,21 +1,31 @@
 // src/components/achats/CommandeForm.jsx
 // ============================================================
-// VERSION CORRIGÉE - Formulaire bon de commande
+// VERSION CORRIGÉE — VARIANTES avec fallback multi-endpoints
 // ============================================================
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import AxiosInstance from '../AxiosInstance';
 import {
-  Save, X, ShoppingCart, RefreshCw, ArrowLeft, Truck,
+  Save, X, ShoppingCart, ArrowLeft, Truck,
   Plus, Trash2, CheckCircle, AlertCircle, DollarSign,
-  Calendar, Loader2, AlertTriangle, Search, Package
+  Loader2, AlertTriangle, Search, Tag
 } from 'lucide-react';
 
 // ============================================================
 // CONSTANTES
 // ============================================================
 const DEBOUNCE_MS = 400;
+
+// ✅ Stratégie multi-endpoints pour récupérer les variantes.
+// On essaie dans l'ordre jusqu'à ce qu'une URL réponde 200.
+// Adaptez/ajoutez des URLs si votre backend expose d'autres routes.
+const VARIANT_ENDPOINTS = [
+  (id) => `/product-variants/?product=${id}&page_size=200`,
+  (id) => `/products/${id}/variants/`,
+  (id) => `/products/${id}/variants/?page_size=200`,
+  (id) => `/variants/?product=${id}&page_size=200`,
+];
 
 // ============================================================
 // HELPERS
@@ -25,6 +35,14 @@ const formatCurrency = (amount) => {
   const num = typeof amount === 'string' ? parseFloat(amount) : amount;
   if (isNaN(num)) return '0 FCFA';
   return `${num.toLocaleString('fr-FR')} FCFA`;
+};
+
+const extractResults = (data) => {
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.results)) return data.results;
+  if (data && Array.isArray(data.variants)) return data.variants;
+  if (data && Array.isArray(data.product_variants)) return data.product_variants;
+  return [];
 };
 
 // ============================================================
@@ -51,12 +69,17 @@ const CommandeForm = () => {
   // ----- Lignes -----
   const [lines, setLines] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState('');
+  const [selectedVariant, setSelectedVariant] = useState('');
   const [selectedQuantity, setSelectedQuantity] = useState(1);
   const [selectedUnitPrice, setSelectedUnitPrice] = useState(0);
 
   // ----- Listes -----
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
+  const [productVariants, setProductVariants] = useState([]);
+  const [loadingVariants, setLoadingVariants] = useState(false);
+  const [variantsUnavailable, setVariantsUnavailable] = useState(false);
+
   const [productSearch, setProductSearch] = useState('');
   const [debouncedProductSearch, setDebouncedProductSearch] = useState('');
   const [loadingProducts, setLoadingProducts] = useState(false);
@@ -72,6 +95,7 @@ const CommandeForm = () => {
   });
 
   const abortRef = useRef(null);
+  const variantAbortRef = useRef(null);
 
   // ============================================================
   // NOTIFICATIONS
@@ -80,7 +104,7 @@ const CommandeForm = () => {
     setNotification({ show: true, message, type });
     setTimeout(
       () => setNotification((prev) => ({ ...prev, show: false })),
-      4000
+      5000
     );
   }, []);
 
@@ -96,9 +120,7 @@ const CommandeForm = () => {
         '/suppliers/?is_active=true&page_size=200',
         { headers: { 'Authorization': `Token ${token}` } }
       );
-      const data = response.data;
-      const results = Array.isArray(data) ? data : data.results || [];
-      setSuppliers(results);
+      setSuppliers(extractResults(response.data));
     } catch (error) {
       console.error('❌ Erreur chargement fournisseurs:', error);
     }
@@ -127,15 +149,83 @@ const CommandeForm = () => {
           signal: controller.signal,
         }
       );
-
-      const data = response.data;
-      const results = Array.isArray(data) ? data : data.results || [];
-      setProducts(results);
+      setProducts(extractResults(response.data));
     } catch (error) {
       if (error.name === 'CanceledError' || error.name === 'AbortError') return;
       console.error('❌ Erreur chargement produits:', error);
     } finally {
       setLoadingProducts(false);
+    }
+  }, []);
+
+  // ============================================================
+  // ✅ CHARGEMENT VARIANTES — STRATÉGIE MULTI-ENDPOINTS
+  //    Ne touche pas au backend : essaie plusieurs URLs connues
+  //    puis bascule sur /products/{id}/ en dernier recours.
+  // ============================================================
+  const fetchProductVariants = useCallback(async (productId) => {
+    if (variantAbortRef.current) variantAbortRef.current.abort();
+
+    if (!productId) {
+      setProductVariants([]);
+      setVariantsUnavailable(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    variantAbortRef.current = controller;
+    setLoadingVariants(true);
+    setVariantsUnavailable(false);
+
+    const headers = { 'Authorization': `Token ${getToken()}` };
+
+    try {
+      // 1️⃣ Essayer chaque endpoint variant jusqu'à obtenir une réponse valide
+      for (const buildUrl of VARIANT_ENDPOINTS) {
+        const url = buildUrl(productId);
+        try {
+          const res = await AxiosInstance.get(url, {
+            headers,
+            signal: controller.signal,
+          });
+          const results = extractResults(res.data);
+          setProductVariants(results);
+          console.log(`✅ Variantes chargées depuis ${url} :`, results.length);
+          setLoadingVariants(false);
+          return;
+        } catch (err) {
+          if (err.name === 'CanceledError' || err.name === 'AbortError') throw err;
+          if (err.response?.status === 404) continue; // essaie le suivant
+          throw err;
+        }
+      }
+
+      // 2️⃣ Dernier recours : GET /products/{id}/ et lire "variants"
+      try {
+        const res = await AxiosInstance.get(`/products/${productId}/`, {
+          headers,
+          signal: controller.signal,
+        });
+        const results =
+          res.data?.variants ||
+          res.data?.product_variants ||
+          [];
+        setProductVariants(results);
+        console.log(`✅ Variantes depuis /products/${productId}/ :`, results.length);
+        if (results.length === 0) setVariantsUnavailable(true);
+      } catch (err) {
+        if (err.name === 'CanceledError' || err.name === 'AbortError') throw err;
+        console.warn('⚠️ Aucun endpoint variante exploitable:', err?.response?.status);
+        setProductVariants([]);
+        setVariantsUnavailable(true);
+      }
+    } catch (error) {
+      if (error.name === 'CanceledError' || error.name === 'AbortError') return;
+      console.error('❌ Erreur chargement variantes:', error);
+      setProductVariants([]);
+      setVariantsUnavailable(true);
+    } finally {
+      setLoadingVariants(false);
     }
   }, []);
 
@@ -166,7 +256,12 @@ const CommandeForm = () => {
         internal_notes: data.internal_notes || '',
         shipping_address: data.shipping_address || '',
       });
-      setLines(data.lines || []);
+      setLines(
+        (data.lines || []).map((l) => ({
+          ...l,
+          variant: l.variant ?? null,
+        }))
+      );
     } catch (error) {
       console.error('❌ Erreur chargement commande:', error);
       showNotification('Impossible de charger la commande', 'error');
@@ -186,7 +281,6 @@ const CommandeForm = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Debounce recherche produit
   useEffect(() => {
     const t = setTimeout(
       () => setDebouncedProductSearch(productSearch),
@@ -195,13 +289,31 @@ const CommandeForm = () => {
     return () => clearTimeout(t);
   }, [productSearch]);
 
-  // Recharger produits quand la recherche change
   useEffect(() => {
     if (debouncedProductSearch !== undefined) {
       fetchProducts(debouncedProductSearch);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedProductSearch]);
+
+  // ✅ Charger les variantes quand le produit sélectionné change
+  useEffect(() => {
+    if (!selectedProduct) {
+      setProductVariants([]);
+      setSelectedVariant('');
+      setVariantsUnavailable(false);
+      return;
+    }
+
+    const product = products.find((p) => p.id === parseInt(selectedProduct));
+    setSelectedVariant('');
+    setProductVariants([]);
+
+    if (product?.has_variants) {
+      fetchProductVariants(selectedProduct);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProduct]);
 
   // ============================================================
   // GESTION DES LIGNES
@@ -222,27 +334,63 @@ const CommandeForm = () => {
       return;
     }
 
+    // ✅ Distinction stricte des cas
+    if (product.has_variants) {
+      if (loadingVariants) {
+        showNotification('Chargement des variantes en cours…', 'warning');
+        return;
+      }
+      if (productVariants.length === 0 || variantsUnavailable) {
+        showNotification(
+          `⚠️ Impossible de charger les variantes de "${product.name}". ` +
+          `L'API des variantes n'est pas disponible.`,
+          'error'
+        );
+        return;
+      }
+      if (!selectedVariant) {
+        showNotification(
+          `Le produit "${product.name}" a des variantes. Veuillez en sélectionner une.`,
+          'error'
+        );
+        return;
+      }
+    }
+
+    const variantObj = selectedVariant
+      ? productVariants.find((v) => v.id === parseInt(selectedVariant))
+      : null;
+    const variantId = variantObj ? variantObj.id : null;
+
     const existingLine = lines.find(
-      (l) => l.product === parseInt(selectedProduct)
+      (l) => l.product === parseInt(selectedProduct) && l.variant === variantId
     );
 
     if (existingLine) {
       setLines(
         lines.map((l) =>
-          l.product === parseInt(selectedProduct)
+          l.product === parseInt(selectedProduct) && l.variant === variantId
             ? { ...l, quantity: l.quantity + selectedQuantity }
             : l
         )
       );
     } else {
+      const defaultPrice =
+        selectedUnitPrice ||
+        (variantObj?.purchase_price ?? product.purchase_price ?? 0);
+
       setLines([
         ...lines,
         {
           product: parseInt(selectedProduct),
+          variant: variantId,
           product_name: product.name,
           product_code: product.code,
+          variant_sku: variantObj?.sku || '',
+          variant_label: variantObj?.label || '',
+          has_variants: product.has_variants || false,
           quantity: selectedQuantity,
-          unit_price: selectedUnitPrice || product.purchase_price || 0,
+          unit_price: defaultPrice,
           discount: 0,
           tax_rate: formData.tax_rate,
           notes: '',
@@ -251,8 +399,10 @@ const CommandeForm = () => {
     }
 
     setSelectedProduct('');
+    setSelectedVariant('');
     setSelectedQuantity(1);
     setSelectedUnitPrice(0);
+    setProductVariants([]);
     setErrors((prev) => ({ ...prev, lines: '' }));
   };
 
@@ -262,19 +412,18 @@ const CommandeForm = () => {
 
   const updateLine = (index, field, value) => {
     const updatedLines = [...lines];
-    updatedLines[index][field] = value;
+    updatedLines[index] = { ...updatedLines[index], [field]: value };
     setLines(updatedLines);
   };
 
   // ============================================================
   // CALCULS
   // ============================================================
-  const calculateSubtotal = () => {
-    return lines.reduce(
+  const calculateSubtotal = () =>
+    lines.reduce(
       (sum, line) => sum + (line.quantity || 0) * (line.unit_price || 0),
       0
     );
-  };
 
   const calculateDiscount = (subtotal) => {
     if (formData.discount_type === 'percentage') {
@@ -283,17 +432,14 @@ const CommandeForm = () => {
     return parseFloat(formData.discount_value) || 0;
   };
 
-  const calculateTax = (subtotal, discountAmount) => {
-    return (subtotal - discountAmount) * (formData.tax_rate / 100);
-  };
+  const calculateTax = (subtotal, discountAmount) =>
+    (subtotal - discountAmount) * (formData.tax_rate / 100);
 
   const calculateTotal = () => {
-    const subtotal = calculateSubtotal();
-    const discountAmount = calculateDiscount(subtotal);
-    const taxAmount = calculateTax(subtotal, discountAmount);
-    return (
-      subtotal - discountAmount + taxAmount + (parseFloat(formData.shipping_cost) || 0)
-    );
+    const s = calculateSubtotal();
+    const d = calculateDiscount(s);
+    const t = calculateTax(s, d);
+    return s - d + t + (parseFloat(formData.shipping_cost) || 0);
   };
 
   const subtotal = calculateSubtotal();
@@ -310,6 +456,12 @@ const CommandeForm = () => {
     if (!formData.expected_delivery_date)
       newErrors.expected_delivery_date = 'La date de livraison est requise';
     if (lines.length === 0) newErrors.lines = 'Ajoutez au moins un produit';
+
+    const invalidLine = lines.find((l) => l.has_variants && !l.variant);
+    if (invalidLine) {
+      newErrors.lines = `Le produit "${invalidLine.product_name}" requiert une variante`;
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -336,6 +488,7 @@ const CommandeForm = () => {
         shipping_cost: parseFloat(formData.shipping_cost) || 0,
         lines: lines.map((line) => ({
           product: line.product,
+          variant: line.variant || null,
           quantity: line.quantity,
           unit_price: line.unit_price,
           discount: line.discount || 0,
@@ -363,7 +516,7 @@ const CommandeForm = () => {
         const apiErrors = error.response.data;
         setErrors(apiErrors);
         const messages = Object.keys(apiErrors).map(
-          (key) => `${key}: ${apiErrors[key]}`
+          (key) => `${key}: ${JSON.stringify(apiErrors[key])}`
         );
         showNotification(messages.join(' | '), 'error');
       } else {
@@ -389,6 +542,13 @@ const CommandeForm = () => {
       </div>
     );
   }
+
+  // ============================================================
+  // Variable produit courant (pour l'UI)
+  // ============================================================
+  const currentProduct = products.find(
+    (p) => p.id === parseInt(selectedProduct)
+  );
 
   // ============================================================
   // RENDU
@@ -524,10 +684,7 @@ const CommandeForm = () => {
                     name="shipping_address"
                     value={formData.shipping_address}
                     onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        shipping_address: e.target.value,
-                      })
+                      setFormData({ ...formData, shipping_address: e.target.value })
                     }
                     className="textarea textarea-bordered w-full"
                     rows="2"
@@ -559,10 +716,7 @@ const CommandeForm = () => {
                     name="internal_notes"
                     value={formData.internal_notes}
                     onChange={(e) =>
-                      setFormData({
-                        ...formData,
-                        internal_notes: e.target.value,
-                      })
+                      setFormData({ ...formData, internal_notes: e.target.value })
                     }
                     className="textarea textarea-bordered w-full"
                     rows="2"
@@ -582,8 +736,9 @@ const CommandeForm = () => {
               </div>
 
               <div className="p-6">
-                {/* Ajout de ligne */}
+                {/* ---------- FORMULAIRE D'AJOUT ---------- */}
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-6 p-4 bg-gray-50 rounded-xl">
+                  {/* Recherche produit */}
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                     <input
@@ -599,6 +754,8 @@ const CommandeForm = () => {
                       </div>
                     )}
                   </div>
+
+                  {/* Produit */}
                   <select
                     value={selectedProduct}
                     onChange={(e) => {
@@ -615,9 +772,49 @@ const CommandeForm = () => {
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.code} - {p.name}
+                        {p.has_variants ? ' (variantes)' : ''}
                       </option>
                     ))}
                   </select>
+
+                  {/* ✅ Variante — Affiché seulement si le produit a des variantes */}
+                  {currentProduct?.has_variants && (
+                    <div className="relative">
+                      <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-blue-500" />
+                      <select
+                        value={selectedVariant}
+                        onChange={(e) => {
+                          setSelectedVariant(e.target.value);
+                          const v = productVariants.find(
+                            (x) => x.id === parseInt(e.target.value)
+                          );
+                          if (v) setSelectedUnitPrice(v.purchase_price || 0);
+                        }}
+                        disabled={loadingVariants || variantsUnavailable}
+                        className={`select select-bordered w-full pl-9 ${
+                          !selectedVariant ? 'select-warning' : ''
+                        }`}
+                      >
+                        <option value="">
+                          {loadingVariants
+                            ? 'Chargement…'
+                            : variantsUnavailable
+                            ? '⚠️ Variantes indisponibles'
+                            : 'Variante *'}
+                        </option>
+                        {productVariants.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.sku} — {v.label}
+                            {v.purchase_price
+                              ? ` (${formatCurrency(v.purchase_price)})`
+                              : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {/* Quantité */}
                   <input
                     type="number"
                     placeholder="Quantité"
@@ -628,6 +825,8 @@ const CommandeForm = () => {
                     }
                     className="input input-bordered"
                   />
+
+                  {/* Prix unitaire */}
                   <input
                     type="number"
                     placeholder="Prix unitaire"
@@ -639,16 +838,34 @@ const CommandeForm = () => {
                     }
                     className="input input-bordered"
                   />
+
                   <button
                     type="button"
                     onClick={addLine}
+                    disabled={
+                      !!currentProduct?.has_variants &&
+                      !selectedVariant &&
+                      !variantsUnavailable
+                    }
                     className="btn btn-primary gap-2 md:col-span-4"
                   >
                     <Plus className="w-4 h-4" /> Ajouter le produit
                   </button>
+
+                  {/* ⚠️ Bandeau si variantes indisponibles */}
+                  {currentProduct?.has_variants && variantsUnavailable && (
+                    <div className="md:col-span-4 alert alert-warning text-xs">
+                      <AlertTriangle className="w-4 h-4" />
+                      <span>
+                        Impossible de charger les variantes de «&nbsp;
+                        {currentProduct.name}&nbsp;». L'API des variantes
+                        n'est pas encore disponible côté backend.
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                {/* Tableau des lignes */}
+                {/* ---------- TABLEAU DES LIGNES ---------- */}
                 {lines.length === 0 ? (
                   <div className="text-center py-8 text-gray-500">
                     <ShoppingCart className="w-12 h-12 mx-auto mb-3 text-gray-300" />
@@ -659,7 +876,7 @@ const CommandeForm = () => {
                     <table className="table w-full">
                       <thead>
                         <tr className="bg-gray-50">
-                          <th>Produit</th>
+                          <th>Produit / Variante</th>
                           <th className="text-center">Quantité</th>
                           <th className="text-right">Prix unitaire</th>
                           <th className="text-right">Total</th>
@@ -675,6 +892,17 @@ const CommandeForm = () => {
                                 <p className="text-xs text-gray-500">
                                   {line.product_code}
                                 </p>
+                                {line.variant && (
+                                  <p className="text-xs text-blue-600 mt-1 flex items-center gap-1">
+                                    <Tag className="w-3 h-3" />
+                                    <span className="font-mono">{line.variant_sku}</span>
+                                    {line.variant_label && (
+                                      <span className="text-gray-500">
+                                        — {line.variant_label}
+                                      </span>
+                                    )}
+                                  </p>
+                                )}
                               </div>
                             </td>
                             <td className="text-center">
@@ -729,7 +957,11 @@ const CommandeForm = () => {
                   </div>
                 )}
                 {errors.lines && (
-                  <p className="text-error text-sm mt-2">{errors.lines}</p>
+                  <p className="text-error text-sm mt-2">
+                    {typeof errors.lines === 'string'
+                      ? errors.lines
+                      : JSON.stringify(errors.lines)}
+                  </p>
                 )}
               </div>
             </div>
@@ -747,9 +979,7 @@ const CommandeForm = () => {
                 <div className="space-y-2">
                   <div className="flex justify-between text-sm">
                     <span className="text-gray-500">Sous-total</span>
-                    <span className="font-medium">
-                      {formatCurrency(subtotal)}
-                    </span>
+                    <span className="font-medium">{formatCurrency(subtotal)}</span>
                   </div>
 
                   <div className="flex justify-between text-sm items-center">
@@ -827,9 +1057,7 @@ const CommandeForm = () => {
                   <div className="border-t pt-3 mt-3">
                     <div className="flex justify-between font-bold text-lg">
                       <span>Total</span>
-                      <span className="text-primary">
-                        {formatCurrency(total)}
-                      </span>
+                      <span className="text-primary">{formatCurrency(total)}</span>
                     </div>
                   </div>
                 </div>

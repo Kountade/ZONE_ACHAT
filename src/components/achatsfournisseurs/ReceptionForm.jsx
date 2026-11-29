@@ -1,15 +1,15 @@
 // src/components/achats/ReceptionForm.jsx
 // ============================================================
-// VERSION CORRIGÉE - Formulaire réception
+// VERSION CORRIGÉE — VARIANTES + filtrage + bug fix qty
 // ============================================================
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import AxiosInstance from '../AxiosInstance';
 import {
-  Save, X, ClipboardList, RefreshCw, ArrowLeft,
+  Save, X, ClipboardList, ArrowLeft,
   Package, CheckCircle, AlertCircle, AlertTriangle,
-  Loader2, Search
+  Loader2, Search, Tag
 } from 'lucide-react';
 
 // ============================================================
@@ -25,6 +25,12 @@ const formatCurrency = (amount) => {
   const num = typeof amount === 'string' ? parseFloat(amount) : amount;
   if (isNaN(num)) return '0 FCFA';
   return `${num.toLocaleString('fr-FR')} FCFA`;
+};
+
+const extractResults = (data) => {
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.results)) return data.results;
+  return [];
 };
 
 // ============================================================
@@ -49,7 +55,8 @@ const ReceptionForm = () => {
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [selectedOrder, setSelectedOrder] = useState(null);
-  const [orderLines, setOrderLines] = useState([]);
+  const [orderLines, setOrderLines] = useState([]);       // toutes les lignes du PO
+  const [visibleLines, setVisibleLines] = useState([]);   // lignes restantes à recevoir
   const [receptionLines, setReceptionLines] = useState([]);
 
   // ----- Recherche commande -----
@@ -98,10 +105,7 @@ const ReceptionForm = () => {
           signal: controller.signal,
         }
       );
-
-      const data = response.data;
-      const results = Array.isArray(data) ? data : data.results || [];
-      setPurchaseOrders(results);
+      setPurchaseOrders(extractResults(response.data));
     } catch (error) {
       if (error.name === 'CanceledError' || error.name === 'AbortError') return;
       console.error('❌ Erreur chargement commandes:', error);
@@ -120,9 +124,7 @@ const ReceptionForm = () => {
         '/warehouses/?active=true&page_size=100',
         { headers: { Authorization: `Token ${token}` } }
       );
-      const data = response.data;
-      const results = Array.isArray(data) ? data : data.results || [];
-      setWarehouses(results);
+      setWarehouses(extractResults(response.data));
     } catch (error) {
       console.error('❌ Erreur chargement entrepôts:', error);
     }
@@ -139,13 +141,24 @@ const ReceptionForm = () => {
         `/purchase-orders/${orderId}/`,
         { headers: { Authorization: `Token ${token}` } }
       );
-      setSelectedOrder(response.data);
-      const lines = response.data.lines || [];
+
+      const po = response.data;
+      setSelectedOrder(po);
+
+      const lines = po.lines || [];
       setOrderLines(lines);
 
-      const initialLines = lines.map((line) => ({
+      // ✅ Filtrage : ne garder que les lignes ayant encore du restant
+      const pendingLines = lines.filter((l) => {
+        const remaining = l.quantity - (l.quantity_received || 0);
+        return remaining > 0;
+      });
+      setVisibleLines(pendingLines);
+
+      // ✅ BUG FIX : démarre vide (l'utilisateur saisit ce qu'il reçoit MAINTENANT)
+      const initialLines = pendingLines.map((line) => ({
         po_line: line.id,
-        quantity_received: line.quantity_received || '',
+        quantity_received: '',
         quantity_damaged: '',
         lot_number: '',
         expiry_date: '',
@@ -178,18 +191,20 @@ const ReceptionForm = () => {
       setFormData({
         purchase_order: data.purchase_order,
         expected_date: data.expected_date || '',
-        warehouse: data.warehouse,
+        warehouse: data.warehouse || '',
         delivery_note: data.delivery_note || '',
         invoice_number: data.invoice_number || '',
         notes: data.notes || '',
       });
+
       await fetchOrderDetails(data.purchase_order);
 
+      // En édition : on restaure les lignes de la réception courante
       if (data.lines && data.lines.length > 0) {
         const lines = data.lines.map((line) => ({
           po_line: line.po_line,
-          quantity_received: line.quantity_received || '',
-          quantity_damaged: line.quantity_damaged || '',
+          quantity_received: line.quantity_received ?? '',
+          quantity_damaged: line.quantity_damaged ?? '',
           lot_number: line.lot_number || '',
           expiry_date: line.expiry_date || '',
           manufacturing_date: line.manufacturing_date || '',
@@ -217,7 +232,6 @@ const ReceptionForm = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Debounce recherche commande
   useEffect(() => {
     const t = setTimeout(
       () => setDebouncedOrderSearch(orderSearch),
@@ -245,13 +259,14 @@ const ReceptionForm = () => {
     } else {
       setSelectedOrder(null);
       setOrderLines([]);
+      setVisibleLines([]);
       setReceptionLines([]);
     }
   };
 
   const updateReceptionLine = (index, field, value) => {
     const updatedLines = [...receptionLines];
-    updatedLines[index][field] = value;
+    updatedLines[index] = { ...updatedLines[index], [field]: value };
     setReceptionLines(updatedLines);
   };
 
@@ -279,14 +294,21 @@ const ReceptionForm = () => {
 
     for (let i = 0; i < receptionLines.length; i++) {
       const line = receptionLines[i];
-      const orderedQty = orderLines[i]?.quantity || 0;
-      const alreadyReceived = orderLines[i]?.quantity_received || 0;
+      const poLine = visibleLines[i]; // ✅ aligné sur les lignes visibles
+      if (!poLine) continue;
+
+      const orderedQty = poLine.quantity || 0;
+      const alreadyReceived = poLine.quantity_received || 0;
       const remainingQty = orderedQty - alreadyReceived;
       const receivedQty = parseInt(line.quantity_received);
 
       if (!isNaN(receivedQty) && receivedQty > 0) {
         if (receivedQty > remainingQty) {
-          newFieldErrors[`line_${i}`] = `La quantité reçue (${receivedQty}) dépasse la quantité restante (${remainingQty})`;
+          const label = poLine.variant_sku
+            ? `${poLine.product_name} [${poLine.variant_sku}]`
+            : poLine.product_name;
+          newFieldErrors[`line_${i}`] =
+            `Quantité reçue (${receivedQty}) dépasse le restant (${remainingQty}) pour ${label}`;
         }
       }
     }
@@ -381,16 +403,17 @@ const ReceptionForm = () => {
   // ============================================================
   // CALCULS
   // ============================================================
-  const calculateTotalReceived = () => {
-    return receptionLines.reduce((sum, line) => {
+  const calculateTotalReceived = () =>
+    receptionLines.reduce((sum, line) => {
       const qty = parseInt(line.quantity_received);
       return sum + (isNaN(qty) ? 0 : qty);
     }, 0);
-  };
 
-  const calculateTotalOrdered = () => {
-    return orderLines.reduce((sum, line) => sum + line.quantity, 0);
-  };
+  const calculateTotalOrdered = () =>
+    orderLines.reduce((sum, line) => sum + line.quantity, 0);
+
+  const calculateVariantLinesCount = () =>
+    visibleLines.filter((l) => l.has_variants).length;
 
   // ============================================================
   // CHARGEMENT
@@ -532,6 +555,17 @@ const ReceptionForm = () => {
                       </span>
                     </div>
                   )}
+                  {/* ✅ Bandeau variantes */}
+                  {selectedOrder && calculateVariantLinesCount() > 0 && (
+                    <div className="alert alert-info mt-2 py-2 text-sm">
+                      <Tag className="w-4 h-4" />
+                      <span>
+                        Cette commande contient {calculateVariantLinesCount()}{' '}
+                        produit(s) avec variantes. La variante sera
+                        automatiquement affectée au stock lors de la réception.
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -642,7 +676,7 @@ const ReceptionForm = () => {
             </div>
 
             {/* Lignes de réception */}
-            {selectedOrder && orderLines.length > 0 && (
+            {selectedOrder && visibleLines.length > 0 && (
               <div className="bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden">
                 <div className="bg-gray-50 px-6 py-3 border-b">
                   <h3 className="font-semibold flex items-center gap-2">
@@ -651,21 +685,23 @@ const ReceptionForm = () => {
                   </h3>
                   <p className="text-xs text-gray-400 mt-1">
                     Quantité restante à recevoir :{' '}
-                    {orderLines.reduce(
+                    {visibleLines.reduce(
                       (sum, line) =>
-                        sum + (line.quantity - line.quantity_received),
+                        sum + (line.quantity - (line.quantity_received || 0)),
                       0
                     )}{' '}
-                    unités
+                    unités · {visibleLines.length} ligne(s)
+                    {calculateVariantLinesCount() > 0 &&
+                      ` · ${calculateVariantLinesCount()} variante(s)`}
                   </p>
                 </div>
 
                 <div className="p-6 overflow-x-auto">
-                  <table className="w-full min-w-[900px]">
+                  <table className="w-full min-w-[950px]">
                     <thead>
                       <tr className="border-b border-gray-200">
                         <th className="px-3 py-2 text-left text-sm font-semibold">
-                          Produit
+                          Produit / Variante
                         </th>
                         <th className="px-3 py-2 text-center text-sm font-semibold">
                           Cmd.
@@ -677,7 +713,7 @@ const ReceptionForm = () => {
                           Restant
                         </th>
                         <th className="px-3 py-2 text-center text-sm font-semibold">
-                          À recevoir
+                          À recevoir *
                         </th>
                         <th className="px-3 py-2 text-center text-sm font-semibold">
                           Avarié
@@ -694,29 +730,45 @@ const ReceptionForm = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {orderLines.map((line, index) => {
+                      {visibleLines.map((poLine, index) => {
                         const remainingQty =
-                          line.quantity - (line.quantity_received || 0);
+                          poLine.quantity - (poLine.quantity_received || 0);
                         return (
                           <tr
-                            key={line.id}
-                            className="border-b hover:bg-gray-50"
+                            key={poLine.id}
+                            className={`border-b hover:bg-gray-50 ${
+                              poLine.has_variants ? 'bg-blue-50/30' : ''
+                            }`}
                           >
                             <td className="px-3 py-2">
                               <div>
                                 <p className="font-medium text-sm">
-                                  {line.product_name}
+                                  {poLine.product_name}
                                 </p>
                                 <p className="text-xs text-gray-400">
-                                  {line.product_code}
+                                  {poLine.product_code}
                                 </p>
+                                {/* ✅ Badge Variante */}
+                                {poLine.has_variants && poLine.variant_sku && (
+                                  <p className="text-xs text-blue-600 mt-1 flex items-center gap-1">
+                                    <Tag className="w-3 h-3" />
+                                    <span className="font-mono">
+                                      {poLine.variant_sku}
+                                    </span>
+                                    {poLine.variant_label && (
+                                      <span className="text-gray-500">
+                                        — {poLine.variant_label}
+                                      </span>
+                                    )}
+                                  </p>
+                                )}
                               </div>
                             </td>
                             <td className="px-3 py-2 text-center">
-                              {line.quantity}
+                              {poLine.quantity}
                             </td>
                             <td className="px-3 py-2 text-center">
-                              {line.quantity_received || 0}
+                              {poLine.quantity_received || 0}
                             </td>
                             <td className="px-3 py-2 text-center font-semibold text-warning">
                               {remainingQty}
@@ -771,9 +823,7 @@ const ReceptionForm = () => {
                             <td className="px-3 py-2">
                               <input
                                 type="text"
-                                value={
-                                  receptionLines[index]?.lot_number || ''
-                                }
+                                value={receptionLines[index]?.lot_number || ''}
                                 onChange={(e) =>
                                   updateReceptionLine(
                                     index,
@@ -782,15 +832,14 @@ const ReceptionForm = () => {
                                   )
                                 }
                                 className="input input-bordered input-sm w-28"
-                                placeholder="Lot"
+                                placeholder="Auto"
+                                title="Laissez vide pour génération automatique"
                               />
                             </td>
                             <td className="px-3 py-2">
                               <input
                                 type="date"
-                                value={
-                                  receptionLines[index]?.expiry_date || ''
-                                }
+                                value={receptionLines[index]?.expiry_date || ''}
                                 onChange={(e) =>
                                   updateReceptionLine(
                                     index,
@@ -798,7 +847,7 @@ const ReceptionForm = () => {
                                     e.target.value
                                   )
                                 }
-                                className="input input-bordered input-sm w-28"
+                                className="input input-bordered input-sm w-32"
                               />
                             </td>
                             <td className="px-3 py-2">
@@ -828,12 +877,26 @@ const ReceptionForm = () => {
                   </table>
                   <p className="text-xs text-gray-400 mt-2">
                     * Les champs « À recevoir » sont obligatoires pour valider la
-                    réception
+                    réception. Laissez le N° de lot vide pour une génération
+                    automatique (inclut la variante si applicable).
                   </p>
                   {errors.lines && (
                     <p className="text-error text-sm mt-2">{errors.lines}</p>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* Message si aucune ligne restante */}
+            {selectedOrder && visibleLines.length === 0 && (
+              <div className="bg-white rounded-2xl shadow-xl border border-gray-200 p-8 text-center">
+                <Package className="w-12 h-12 mx-auto text-success mb-3" />
+                <h3 className="font-semibold text-lg">
+                  Toutes les lignes sont déjà réceptionnées
+                </h3>
+                <p className="text-sm text-gray-500 mt-1">
+                  Aucune quantité restante à recevoir pour cette commande.
+                </p>
               </div>
             )}
           </div>
@@ -909,7 +972,7 @@ const ReceptionForm = () => {
                       <div className="flex justify-between text-sm">
                         <span className="text-gray-500">Restant</span>
                         <span className="font-medium text-warning">
-                          {orderLines.reduce(
+                          {visibleLines.reduce(
                             (sum, line) =>
                               sum +
                               (line.quantity -
@@ -919,6 +982,18 @@ const ReceptionForm = () => {
                           unités
                         </span>
                       </div>
+                      {/* ✅ Info variantes */}
+                      {calculateVariantLinesCount() > 0 && (
+                        <div className="flex justify-between text-sm">
+                          <span className="text-gray-500">
+                            Lignes variantes
+                          </span>
+                          <span className="font-medium text-blue-600 flex items-center gap-1">
+                            <Tag className="w-3 h-3" />
+                            {calculateVariantLinesCount()}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex justify-between font-semibold text-sm pt-1 border-t">
                         <span>À recevoir maintenant</span>
                         <span className="text-primary">
@@ -964,7 +1039,7 @@ const ReceptionForm = () => {
                     type="button"
                     onClick={handleSubmit}
                     className="btn btn-primary flex-1 gap-2"
-                    disabled={loading}
+                    disabled={loading || visibleLines.length === 0}
                   >
                     {loading ? (
                       <>
