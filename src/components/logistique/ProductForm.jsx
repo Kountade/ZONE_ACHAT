@@ -1,6 +1,8 @@
 // src/components/stock/ProductForm.jsx
 // ============================================================
 // Version corrigée : création variantes FIABILISÉE
+// + Génération automatique de codes-barres EAN-13 par variante
+// + Colonne éditable "Code-barres" dans le tableau des variantes
 // ============================================================
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -12,6 +14,21 @@ import {
   Upload, Trash2, X, Plus, Sparkles, Minus,
 } from 'lucide-react';
 import AxiosInstance from '../AxiosInstance';
+
+// ✅ NOUVEAU : utilitaire réutilisable EAN-13
+const genererEAN13 = (prefix = '20') => {
+  let digits = prefix;
+  while (digits.length < 12) {
+    digits += Math.floor(Math.random() * 10).toString();
+  }
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    const d = parseInt(digits[i], 10);
+    sum += i % 2 === 0 ? d : d * 3;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return digits + check.toString();
+};
 
 const ProductForm = () => {
   const { id } = useParams();
@@ -75,7 +92,6 @@ const ProductForm = () => {
         await chargerProduit();
       } else {
         setChargementInitial(false);
-        // Si ?with_variants=true, initialiser une première option vide
         if (withVariantsFromUrl && options.length === 0) {
           setOptions([{ name: '', values: [] }]);
         }
@@ -232,18 +248,9 @@ const ProductForm = () => {
     setFormData(prev => ({ ...prev, code: `${prefix}${Math.floor(Math.random() * 1000)}` }));
   };
 
+  // ✅ MODIFIÉ : utilise l'utilitaire
   const generateBarcode = () => {
-    let digits = '20';
-    for (let i = 0; i < 10; i++) {
-      digits += Math.floor(Math.random() * 10).toString();
-    }
-    let sum = 0;
-    for (let i = 0; i < 12; i++) {
-      const digit = parseInt(digits[i], 10);
-      sum += (i % 2 === 0) ? digit : digit * 3;
-    }
-    const checkDigit = (10 - (sum % 10)) % 10;
-    setFormData(prev => ({ ...prev, barcode: digits + checkDigit.toString() }));
+    setFormData(prev => ({ ...prev, barcode: genererEAN13('20') }));
   };
 
   // ============================================================
@@ -298,7 +305,7 @@ const ProductForm = () => {
     });
   };
 
-  // ✅ CORRIGÉ : force hasVariants à true + log diagnostic
+  // ✅ MODIFIÉ : génère aussi un barcode par variante
   const genererVariantes = () => {
     const optionsValides = options.filter(o => o.name.trim() && o.values.length > 0);
     if (optionsValides.length === 0) {
@@ -321,6 +328,7 @@ const ProductForm = () => {
       const skuSuffix = Object.values(combo).join('-').toUpperCase().replace(/\s+/g, '');
       return {
         sku: `${baseSku}-${skuSuffix}`,
+        barcode: genererEAN13('20'),       // ✅ NOUVEAU
         option_values: combo,
         purchase_price: formData.purchase_price || '',
         selling_price: formData.selling_price || '',
@@ -332,11 +340,10 @@ const ProductForm = () => {
     });
 
     setVariants(nouvellesVariantes);
-    setHasVariants(true); // ✅ FORCER
+    setHasVariants(true);
     setErreur(null);
 
     console.log('✅ [ProductForm] Variantes générées:', nouvellesVariantes.length);
-    console.log('   Détail:', nouvellesVariantes);
   };
 
   const updateVariantField = (index, field, value) => {
@@ -345,6 +352,11 @@ const ProductForm = () => {
       copy[index] = { ...copy[index], [field]: value };
       return copy;
     });
+  };
+
+  // ✅ NOUVEAU : régénère un code-barres unique pour une variante
+  const regenererBarcodeVariante = (index) => {
+    updateVariantField(index, 'barcode', genererEAN13('20'));
   };
 
   const removeVariant = (index) => {
@@ -371,6 +383,18 @@ const ProductForm = () => {
       const skus = variants.map(v => v.sku);
       if (new Set(skus).size !== skus.length) {
         newErrors.variants = 'Les SKU doivent être uniques.';
+      }
+
+      // ✅ NOUVEAU : validation des codes-barres des variantes
+      const barcodes = variants
+        .map(v => (v.barcode || '').trim())
+        .filter(Boolean);
+      if (new Set(barcodes).size !== barcodes.length) {
+        newErrors.variants = 'Les codes-barres des variantes doivent être uniques.';
+      }
+      const invalide = barcodes.find(b => !/^\d{13}$/.test(b));
+      if (invalide) {
+        newErrors.variants = `Code-barres invalide : "${invalide}" (13 chiffres attendus).`;
       }
     }
 
@@ -430,7 +454,7 @@ const ProductForm = () => {
           options: optionsValides.map(o => ({ name: o.name, values: o.values })),
           variants: variants.map(v => ({
             sku: v.sku,
-            barcode: v.barcode || null,
+            barcode: v.barcode || null,     // ✅ déjà présent
             purchase_price: v.purchase_price || null,
             selling_price: v.selling_price || null,
             wholesale_price: v.wholesale_price || null,
@@ -441,20 +465,13 @@ const ProductForm = () => {
         };
 
         console.log('🚀 [ProductForm] Payload create-with-variants:', payload);
-        console.log(`   Options: ${payload.options.length}`);
-        console.log(`   Variants: ${payload.variants.length}`);
 
         const res = await AxiosInstance.post('/products/create-with-variants/', payload);
-
-        console.log('✅ [ProductForm] Réponse:', res.data);
-        console.log(`   product_id: ${res.data.product_id}`);
-        console.log(`   variants_count: ${res.data.variants_count}`);
 
         if (res.data.variants_count === 0) {
           throw new Error('Le serveur n\'a créé aucune variante. Vérifiez les logs backend.');
         }
 
-        // Upload image après création
         if (imageFile && res.data.product_id) {
           try {
             const fd = new FormData();
@@ -462,7 +479,6 @@ const ProductForm = () => {
             await AxiosInstance.patch(`/products/${res.data.product_id}/`, fd, {
               headers: { 'Content-Type': 'multipart/form-data' }
             });
-            console.log('✅ [ProductForm] Image uploadée');
           } catch (uploadErr) {
             console.warn('⚠️ Upload image échoué:', uploadErr);
           }
@@ -538,13 +554,13 @@ const ProductForm = () => {
         productId = created.data?.id;
       }
 
-      // ÉDITION : ajouter nouvelles variantes
+      // ÉDITION : ajouter nouvelles variantes (avec barcode)
       if (estEdition && hasVariants && variants.length > 0 && productId) {
         for (const v of variants) {
           try {
             await AxiosInstance.post(`/products/${productId}/add-variant/`, {
               sku: v.sku,
-              barcode: v.barcode || null,
+              barcode: v.barcode || null,     // ✅ déjà présent
               purchase_price: v.purchase_price || null,
               selling_price: v.selling_price || null,
               wholesale_price: v.wholesale_price || null,
@@ -913,12 +929,14 @@ const ProductForm = () => {
                           Variantes ({variants.length > 0 ? variants.length : variantsExistantes.length})
                         </h3>
 
+                        {/* Variantes existantes (édition) */}
                         {estEdition && variantsExistantes.length > 0 && (
                           <div className="overflow-x-auto mb-3">
                             <table className="table table-sm">
                               <thead>
                                 <tr>
                                   <th>SKU</th>
+                                  <th>Code-barres</th>
                                   <th>Libellé</th>
                                   <th>Prix vente</th>
                                   <th>Stock</th>
@@ -928,6 +946,7 @@ const ProductForm = () => {
                                 {variantsExistantes.map(v => (
                                   <tr key={v.id}>
                                     <td className="font-mono text-xs">{v.sku}</td>
+                                    <td className="font-mono text-xs">{v.barcode || '—'}</td>
                                     <td className="text-xs">{v.label}</td>
                                     <td className="font-mono text-xs">
                                       {formaterMontant(v.effective_selling_price)}
@@ -940,12 +959,14 @@ const ProductForm = () => {
                           </div>
                         )}
 
+                        {/* Nouvelles variantes (création / ajout) */}
                         {variants.length > 0 && (
                           <div className="overflow-x-auto">
                             <table className="table table-sm">
                               <thead>
                                 <tr>
                                   <th>SKU</th>
+                                  <th>Code-barres</th>
                                   <th>Options</th>
                                   <th>Prix achat</th>
                                   <th>Prix vente</th>
@@ -963,6 +984,26 @@ const ProductForm = () => {
                                         onChange={(e) => updateVariantField(index, 'sku', e.target.value)}
                                         className="input input-bordered input-xs font-mono w-32"
                                       />
+                                    </td>
+                                    <td>
+                                      <div className="join">
+                                        <input
+                                          type="text"
+                                          value={v.barcode || ''}
+                                          onChange={(e) => updateVariantField(index, 'barcode', e.target.value)}
+                                          className="input input-bordered input-xs font-mono w-36 join-item"
+                                          maxLength="13"
+                                          placeholder="EAN-13"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => regenererBarcodeVariante(index)}
+                                          className="btn btn-outline btn-xs join-item"
+                                          title="Régénérer le code-barres"
+                                        >
+                                          <RefreshCw className="w-3 h-3" />
+                                        </button>
+                                      </div>
                                     </td>
                                     <td>
                                       <div className="flex flex-wrap gap-1">
@@ -1514,6 +1555,10 @@ const ProductForm = () => {
                       <span className="text-base-content/60">Unité :</span>
                       <span className="font-medium">{uniteSelectionnee?.symbol || '—'}</span>
                     </div>
+                    <div className="flex justify-between">
+                      <span className="text-base-content/60">Code-barres :</span>
+                      <span className="font-mono text-[10px]">{formData.barcode || '—'}</span>
+                    </div>
                   </div>
                   <div className="divider my-3"></div>
                   <div className="space-y-2 text-xs">
@@ -1561,7 +1606,7 @@ const ProductForm = () => {
                       Le <strong>code-barres EAN-13</strong> est généré automatiquement avec
                       une clé de contrôle valide.
                       {hasVariants && (
-                        <> Les <strong>variantes</strong> ont chacune leur propre stock.</>
+                        <> Chaque <strong>variante</strong> reçoit son propre code-barres, modifiable et régénérable à volonté.</>
                       )}
                     </p>
                   </div>
